@@ -1,0 +1,9 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Safety First Studio
+Comment=Safety First Studio for Dummy Robot
+Exec=bash -lc "source ~/miniconda3/etc/profile.d/conda.sh && conda activate py310 && source /opt/ros/humble/setup.bash && cd /home/liyq/Desktop/Safety_First && python -m teacher_console.main --config config/robot_profile.yaml"
+Path=/home/liyq/Desktop/Safety_First
+Terminal=false
+Categories=Development;Robotics;

@@ -1,0 +1,107 @@
+serial:
+  port: /dev/ttyACM0
+  baudrate: 115200
+  timeout_s: 0.05
+model:
+  urdf_path: ''
+  joint_map:
+  - 0
+  - 1
+  - 2
+  - 3
+  - 4
+  - 5
+  joint_sign:
+  - 1
+  - 1
+  - 1
+  - 1
+  - 1
+  - 1
+  joint_offset_deg:
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+control:
+  k_tau2i:
+  - 0.0
+  - 0.35
+  - 0.3
+  - 0.1
+  - 0.1
+  - 0.08
+  i_bias:
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  kp:
+  - 0.04
+  - 0.08
+  - 0.08
+  - 0.03
+  - 0.03
+  - 0.02
+  kd:
+  - 0.002
+  - 0.004
+  - 0.004
+  - 0.002
+  - 0.002
+  - 0.0015
+  current_limit_a: 1.5
+teach:
+  angle_threshold_deg: 2.0
+  time_threshold_s: 5.0
+  yaml_default_speed_deg_s: 20.0
+  yaml_default_duration_s: 1.0
+runtime:
+  poll_hz: 50.0
+  poll_hz_mode5: 30.0
+  poll_timeout_s: 0.12
+  alarm_throttle_s: 1.0
+  home_timeout_s: 12.0
+  control_hz: 50.0
+  record_hz: 20.0
+  auto_sync_on_connect: true
+terminal:
+  python_cmd: python3
+  shell_cmd: /bin/bash
+  scripts_dir: scripts
+  stop_timeout_s: 1.5
+  post_estop_reconnect: ask
+  clean_ansi: true
+  disable_bracketed_paste: true
+  simplified_prompt: true
+  prompt_text: 'sfs$ '
+rviz:
+  ros_setup_cmd: source /opt/ros/humble/setup.bash
+  workspace_setup_cmd: ''
+  joint_topic: /joint_states
+  frame_id: base_link
+  publish_hz: 30.0
+  rviz_config_path: ''
+  rsp_cmd_template: ros2 run robot_state_publisher robot_state_publisher --ros-args
+    -p robot_description:="$(cat '{urdf_path}')"
+  rviz_cmd_template: rviz2 -d '{rviz_config_path}'
+  joint_names: []
+  require_config_file: true
+  profile_dir: rviz_profiles
+  preflight_timeout_s: 5.0
+  mode: custom
+  auto_profile_name: auto_generated.rviz
+  auto_backup_prefix: backup_before_auto
+  auto_fixed_frame: base_link
+  auto_run_preflight: true
+logging:
+  enable: true
+  dir: logs
+  file_prefix: safety_first_studio
+  max_files: 10
+ui:
+  startup_window: full_screen

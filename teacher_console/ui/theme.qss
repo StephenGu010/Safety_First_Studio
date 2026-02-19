@@ -1,0 +1,259 @@
+﻿QWidget {
+    background: #f4f6f8;
+    color: #1f2a37;
+    font-family: "SF Pro Text", "PingFang SC", "Noto Sans CJK SC", "Segoe UI";
+    font-size: 13px;
+}
+
+QMainWindow {
+    background: qlineargradient(
+        x1: 0, y1: 0, x2: 0, y2: 1,
+        stop: 0 #f8fafc,
+        stop: 1 #eef2f7
+    );
+}
+
+QGroupBox {
+    border: 1px solid #dde4ee;
+    border-radius: 14px;
+    margin-top: 14px;
+    padding: 14px 12px 12px 12px;
+    background: rgba(255, 255, 255, 0.86);
+}
+
+QGroupBox::indicator {
+    width: 16px;
+    height: 16px;
+}
+
+QGroupBox::title {
+    subcontrol-origin: margin;
+    left: 10px;
+    top: 0px;
+    padding: 0px 8px;
+    background: #f4f6f8;
+    color: #384152;
+    border-radius: 8px;
+}
+
+QGroupBox#quickControlBox {
+    padding: 16px 14px 14px 14px;
+}
+
+QLabel#jointValue {
+    font-size: 18px;
+    font-weight: 600;
+    color: #0f172a;
+    background: #ffffff;
+    border: 1px solid #e3e8f2;
+    border-radius: 10px;
+    padding: 6px 10px;
+    min-width: 84px;
+}
+
+QFrame#advancedTray {
+    background: rgba(255, 255, 255, 0.72);
+    border: 1px solid #d7dfeb;
+    border-radius: 16px;
+}
+
+QLabel#contactChip {
+    background: #ffffff;
+    border: 1px solid #ced8e6;
+    border-radius: 12px;
+    color: #1f2937;
+    font-size: 13px;
+    font-weight: 500;
+    padding: 7px 16px;
+}
+
+QLabel#contactChip:hover {
+    background: #f9fbff;
+    border-color: #b8c8df;
+}
+
+QFrame#contactPopover {
+    background: rgba(252, 254, 255, 0.94);
+    border: 1px solid #cfdae9;
+    border-radius: 14px;
+    min-width: 208px;
+    max-width: 208px;
+    padding: 4px;
+}
+
+QLabel#contactPopoverTitle {
+    color: #5b6678;
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.15px;
+}
+
+QProgressBar#contactCopyProgress {
+    background: rgba(215, 223, 235, 0.55);
+    border: 1px solid #d5dfec;
+    border-radius: 5px;
+    min-height: 8px;
+    max-height: 8px;
+}
+
+QProgressBar#contactCopyProgress::chunk {
+    background: #34c759;
+    border-radius: 6px;
+}
+
+QWidget#contactProgressContainer {
+    min-height: 10px;
+}
+
+QWidget#contactDoneContainer {
+    min-height: 24px;
+}
+
+QLabel#contactDoneIcon {
+    color: #34c759;
+    font-size: 13px;
+    font-weight: 700;
+    background: rgba(52, 199, 89, 0.12);
+    border: 1px solid #34c759;
+    border-radius: 12px;
+    min-width: 20px;
+    min-height: 20px;
+    max-width: 24px;
+    max-height: 24px;
+}
+
+QPushButton {
+    background: #ffffff;
+    border: 1px solid #ced8e6;
+    border-radius: 12px;
+    padding: 6px 12px;
+    color: #1f2937;
+    min-height: 30px;
+}
+
+QPushButton:hover {
+    background: #f9fbff;
+    border-color: #b8c8df;
+}
+
+QPushButton:pressed {
+    background: #eff4fb;
+}
+
+QPushButton:checked {
+    background: #e7f0ff;
+    border-color: #9cb9e2;
+}
+
+QPushButton#estopButton {
+    background: #ff4d5f;
+    color: #ffffff;
+    border: 1px solid #e73d4f;
+    font-size: 15px;
+    font-weight: 700;
+    min-height: 32px;
+    min-width: 180px;
+}
+
+QPushButton#estopButton:hover {
+    background: #ff5f6f;
+}
+
+QComboBox,
+QLineEdit,
+QDoubleSpinBox,
+QSpinBox,
+QTextEdit,
+QPlainTextEdit,
+QTableWidget {
+    background: #ffffff;
+    border: 1px solid #d4dde9;
+    border-radius: 10px;
+    padding: 6px 8px;
+    selection-background-color: #dbe9ff;
+    selection-color: #142033;
+    min-height: 30px;
+}
+
+QPlainTextEdit,
+QTextEdit {
+    min-height: 120px;
+}
+
+QTabWidget::pane {
+    border: 1px solid #d8e0ec;
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.85);
+}
+
+QTabBar::tab {
+    background: #e8edf5;
+    border: 1px solid #d7deea;
+    border-top-left-radius: 10px;
+    border-top-right-radius: 10px;
+    padding: 8px 14px;
+    margin-right: 4px;
+}
+
+QTabBar::tab:selected {
+    background: #ffffff;
+    border-bottom-color: #ffffff;
+    color: #0f172a;
+    font-weight: 600;
+}
+
+QHeaderView::section {
+    background: #f2f6fc;
+    border: none;
+    border-right: 1px solid #e0e6f0;
+    border-bottom: 1px solid #e0e6f0;
+    padding: 8px 6px;
+    color: #334155;
+    font-weight: 600;
+}
+
+QPlainTextEdit#scriptEditor {
+    border-radius: 12px;
+    border: 1px solid #cfd9e8;
+    background: #fbfcff;
+    font-family: "SF Mono", "JetBrains Mono", "Consolas", "Noto Sans Mono CJK SC";
+    font-size: 12px;
+}
+
+QPlainTextEdit#terminalOutput,
+QPlainTextEdit#rvizLog {
+    border-radius: 12px;
+    border: 1px solid #c6d3e5;
+    background: #0f172a;
+    color: #d6e4ff;
+    selection-background-color: #334155;
+    font-family: "SF Mono", "JetBrains Mono", "Consolas", "Noto Sans Mono CJK SC";
+    font-size: 12px;
+}
+
+QLabel#terminalStatus {
+    background: #eef3fb;
+    border: 1px solid #cfd9e8;
+    border-radius: 10px;
+    color: #1f2a37;
+    padding: 6px 10px;
+    min-height: 24px;
+}
+
+QLabel#rvizErrorSummary {
+    background: #fff5f5;
+    border: 1px solid #f0c9c9;
+    border-radius: 10px;
+    color: #7a1f1f;
+    padding: 6px 10px;
+    min-height: 24px;
+}
+
+QScrollArea {
+    border: none;
+    background: transparent;
+}
+
+QScrollArea > QWidget > QWidget {
+    background: transparent;
+}
