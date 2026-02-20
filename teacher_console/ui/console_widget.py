@@ -26,6 +26,7 @@ class ConsoleWidget(QWidget):
         super().__init__(parent)
         self.controller = controller
         self._listener_token: int | None = None
+        self._auto_scroll_enabled = True
 
         self._build_ui()
         self.log_line.connect(self._append_log_line)
@@ -87,9 +88,13 @@ class ConsoleWidget(QWidget):
         self.log_view = QPlainTextEdit()
         self.log_view.setReadOnly(True)
         self.log_view.setPlaceholderText("Serial RX/TX lines...")
+        self.btn_stop_scroll = QPushButton("Stop")
+        self.btn_stop_scroll.setCheckable(True)
+        self.btn_stop_scroll.toggled.connect(self._on_toggle_scroll)
         self.btn_clear = QPushButton("Clear Log")
         self.btn_clear.clicked.connect(self.log_view.clear)
         tool_row.addStretch(1)
+        tool_row.addWidget(self.btn_stop_scroll)
         tool_row.addWidget(self.btn_clear)
         log_layout.addLayout(tool_row)
         log_layout.addWidget(self.log_view)
@@ -106,7 +111,12 @@ class ConsoleWidget(QWidget):
         if self.log_view.document().blockCount() > 3000:
             self.log_view.clear()
             self.log_view.appendPlainText(f"{self._timestamp()} [SYS] log trimmed")
-        self.log_view.verticalScrollBar().setValue(self.log_view.verticalScrollBar().maximum())
+        if self._auto_scroll_enabled:
+            self.log_view.verticalScrollBar().setValue(self.log_view.verticalScrollBar().maximum())
+
+    def _on_toggle_scroll(self, checked: bool) -> None:
+        self._auto_scroll_enabled = not checked
+        self.btn_stop_scroll.setText("Resume" if checked else "Stop")
 
     def _send_current_command(self) -> None:
         text = self.input_cmd.text().strip()

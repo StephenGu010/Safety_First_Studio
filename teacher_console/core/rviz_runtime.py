@@ -161,10 +161,22 @@ class RvizRuntime:
             self._reader_threads[name] = thread
         return proc
 
-    def start(self, cfg: Dict, urdf_path: str, joint_names: List[str]) -> None:
+    def start(
+        self,
+        cfg: Dict,
+        urdf_path: str,
+        joint_names: List[str],
+        bridge_python_cmd: str = "",
+        rsp_params_file: str = "",
+        resolved_urdf_for_runtime: str = "",
+    ) -> None:
         self.stop()
-        resolved_urdf = str(Path(urdf_path).expanduser().resolve())
+        resolved_urdf = str(
+            Path(resolved_urdf_for_runtime or urdf_path).expanduser().resolve()
+        )
         rviz_cfg = str(cfg.get("rviz_config_path", "")).strip()
+        if rviz_cfg:
+            rviz_cfg = str(Path(rviz_cfg).expanduser().resolve())
         vars_map = {
             "urdf_path": resolved_urdf,
             "urdf_path_q": shlex.quote(resolved_urdf),
@@ -176,18 +188,29 @@ class RvizRuntime:
         topic = str(cfg.get("joint_topic", "/joint_states")).strip() or "/joint_states"
         frame_id = str(cfg.get("frame_id", "base_link")).strip() or "base_link"
         publish_hz = float(cfg.get("publish_hz", 30.0))
+        bridge_python = str(bridge_python_cmd or cfg.get("python_cmd", "python3")).strip() or "python3"
+        py_parts = shlex.split(bridge_python)
+        py_cmd = " ".join([shlex.quote(v) for v in py_parts]) if py_parts else "python3"
         bridge_cmd = (
-            "python3 -m teacher_console.core.ros2_joint_state_bridge "
+            f"{py_cmd} -m teacher_console.core.ros2_joint_state_bridge "
             f"--topic {shlex.quote(topic)} "
             f"--frame-id {shlex.quote(frame_id)} "
             f"--publish-hz {publish_hz:.3f} "
             + " ".join([f"--joint-name {shlex.quote(n)}" for n in joint_names])
         )
 
-        rsp_tpl = str(cfg.get("rsp_cmd_template", "")).strip()
-        if not rsp_tpl:
-            raise RuntimeError("rviz.rsp_cmd_template is empty")
-        rsp_cmd = self._format_template(rsp_tpl, vars_map)
+        rsp_mode = str(cfg.get("rsp_launch_mode", "params_file")).strip().lower() or "params_file"
+        rsp_params = str(rsp_params_file).strip()
+        if rsp_mode == "params_file" and rsp_params:
+            rsp_cmd = (
+                "ros2 run robot_state_publisher robot_state_publisher --ros-args "
+                f"--params-file {shlex.quote(rsp_params)}"
+            )
+        else:
+            rsp_tpl = str(cfg.get("rsp_cmd_template", "")).strip()
+            if not rsp_tpl:
+                raise RuntimeError("rviz.rsp_cmd_template is empty")
+            rsp_cmd = self._format_template(rsp_tpl, vars_map)
 
         rviz_tpl = str(cfg.get("rviz_cmd_template", "")).strip()
         if not rviz_tpl:
@@ -202,6 +225,16 @@ class RvizRuntime:
             self._status.last_error_source = ""
             self._status.joint_names = list(joint_names)
             self._status.urdf_path = resolved_urdf
+            self._status.last_commands["bridge_python_cmd"] = bridge_python
+            self._status.last_commands["setup_prefix"] = setup_prefix
+            self._status.last_commands["rsp_effective"] = rsp_cmd
+            self._status.last_commands["urdf_runtime"] = resolved_urdf
+            self._status.last_commands["rsp_params_file"] = rsp_params
+            self._status.last_commands["rsp_launch_mode"] = rsp_mode
+        self._emit(f"[RVIZ] bridge python: {bridge_python}")
+        if rsp_params:
+            self._emit(f"[RVIZ] rsp params: {rsp_params}")
+        self._emit(f"[RVIZ] urdf runtime: {resolved_urdf}")
         self._emit("[RVIZ] stack started")
 
     def publish_joints(self, joints_deg: List[float]) -> None:

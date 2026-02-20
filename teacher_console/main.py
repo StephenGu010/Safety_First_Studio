@@ -40,7 +40,7 @@ def _install_signal_handlers(app: QApplication, controller: AppController) -> No
 
 
 def _show_window_by_config(window: MainWindow, controller: AppController) -> None:
-    startup = str(controller.config.get("ui", {}).get("startup_window", "full_screen")).strip().lower()
+    startup = str(controller.config.get("ui", {}).get("startup_window", "maximized")).strip().lower()
     if startup == "full_screen":
         window.showFullScreen()
         return

@@ -59,6 +59,17 @@ class TeachRecorder:
         with self._points_lock:
             return [RecordPoint(p.t_s, list(p.joints_deg)) for p in self._points]
 
+    def point_count(self) -> int:
+        with self._points_lock:
+            return len(self._points)
+
+    def points_slice(self, start: int, end: int) -> List[RecordPoint]:
+        s = max(0, int(start))
+        e = max(s, int(end))
+        with self._points_lock:
+            subset = self._points[s:e]
+            return [RecordPoint(p.t_s, list(p.joints_deg)) for p in subset]
+
     def clear(self) -> None:
         with self._points_lock:
             self._points.clear()

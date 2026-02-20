@@ -13,10 +13,13 @@ from PySide6.QtCore import (
     QPropertyAnimation,
     QSequentialAnimationGroup,
     QSize,
+    Signal,
     Qt,
     QTimer,
 )
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QApplication,
     QCheckBox,
     QComboBox,
@@ -50,6 +53,65 @@ from .rviz_widget import RvizWidget
 from .terminal_widget import TerminalWidget
 
 
+class ProgramTableWidget(QTableWidget):
+    row_moved = Signal(int, int)
+
+    def __init__(self, rows: int, columns: int, parent: QWidget | None = None) -> None:
+        super().__init__(rows, columns, parent)
+        self.setDragEnabled(True)
+        self.setAcceptDrops(True)
+        self.viewport().setAcceptDrops(True)
+        self.setDropIndicatorShown(True)
+        self.setDragDropMode(QAbstractItemView.InternalMove)
+        self.setDefaultDropAction(Qt.MoveAction)
+
+    def dropEvent(self, event) -> None:  # noqa: N802
+        if event.source() is not self:
+            super().dropEvent(event)
+            return
+
+        ranges = self.selectedRanges()
+        if not ranges:
+            super().dropEvent(event)
+            return
+        source_row = ranges[0].topRow()
+        if source_row < 0:
+            event.ignore()
+            return
+
+        pos = event.position().toPoint() if hasattr(event, "position") else event.pos()
+        idx = self.indexAt(pos)
+        if idx.isValid():
+            target_row = idx.row()
+            rect = self.visualRect(idx)
+            if pos.y() > rect.center().y():
+                target_row += 1
+        else:
+            target_row = self.rowCount()
+
+        if target_row > self.rowCount():
+            target_row = self.rowCount()
+        if target_row == source_row or target_row == source_row + 1:
+            event.accept()
+            return
+
+        col_count = self.columnCount()
+        row_items = [self.takeItem(source_row, c) for c in range(col_count)]
+        self.removeRow(source_row)
+        if target_row > source_row:
+            target_row -= 1
+        target_row = max(0, min(target_row, self.rowCount()))
+        self.insertRow(target_row)
+        for c, item in enumerate(row_items):
+            if item is None:
+                item = QTableWidgetItem("")
+            self.setItem(target_row, c, item)
+
+        self.selectRow(target_row)
+        self.row_moved.emit(source_row, target_row)
+        event.accept()
+
+
 class MainWindow(QMainWindow):
     def __init__(self, controller: AppController) -> None:
         super().__init__()
@@ -57,6 +119,9 @@ class MainWindow(QMainWindow):
         self._last_alarm_count = 0
         self._last_stream_points_len = 0
         self._pause_state = False
+        self._program_anchor_row = 0
+        self._program_active_row = -1
+        self._program_highlight_row = -1
         self._last_ui_state: Dict[str, str] = {}
         self._geom_before_fullscreen = None
         self._contact_value = "wx: gustephen010"
@@ -440,9 +505,11 @@ class MainWindow(QMainWindow):
             "kd(csv6)",
             "comment",
         ]
-        self.program_table = QTableWidget(0, len(cols))
+        self.program_table = ProgramTableWidget(0, len(cols), self)
         self.program_table.setHorizontalHeaderLabels(cols)
         self.program_table.horizontalHeader().setStretchLastSection(True)
+        self.program_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.program_table.setSelectionMode(QAbstractItemView.SingleSelection)
 
         layout.addWidget(ctl)
         layout.addWidget(self.program_table)
@@ -456,6 +523,8 @@ class MainWindow(QMainWindow):
         self.btn_program_play.clicked.connect(self._on_program_play)
         self.btn_program_pause.clicked.connect(self._on_program_pause_resume)
         self.btn_program_stop.clicked.connect(self._on_program_stop)
+        self.program_table.itemSelectionChanged.connect(self._on_program_selection_changed)
+        self.program_table.row_moved.connect(self._on_program_row_moved)
         return page
 
     def _build_modes_tab(self) -> QWidget:
@@ -1209,15 +1278,63 @@ class MainWindow(QMainWindow):
         try:
             snap = self.controller.state.snapshot()
             age_s = time.monotonic() - float(snap.last_joint_update_s or 0.0)
-            stale = (not snap.connected) or snap.last_joint_update_s <= 0.0 or age_s > 1.2
-            payload = self.controller.build_program_from_current_joints(force_query=False)
-            self._fill_program_table(payload)
+            stale = snap.last_joint_update_s <= 0.0 or age_s > 1.2
+            force_query = bool(snap.connected and stale)
+
+            if (not snap.connected) and stale:
+                self._show_error("No fresh joints available. Connect robot and start Sync first.")
+                return
+
+            joints = self.controller.get_current_joints(force_query=force_query)
+            if len(joints) != 6:
+                raise RuntimeError("Current joints is invalid, expected 6 values")
+
+            row = self.program_table.currentRow()
+            if row < 0:
+                row = self.program_table.rowCount()
+                self.program_table.insertRow(row)
+
+            self._write_joints_to_program_row(row, joints)
+
             if stale or (not self.controller.is_syncing()):
-                self._show_info("Imported from cached joints. Start Sync first for the freshest pose.")
+                self._show_info("Current joints imported. Data may be stale; enable Sync for freshest pose.")
             else:
-                self._show_info("Current joints imported as one movej step")
+                self._show_info("Current joints imported to selected row")
         except Exception as exc:
             self._show_error(str(exc))
+
+    def _ensure_program_row_items(self, row: int) -> None:
+        defaults = ["", "", "", "", "", "", "", "", "", "", "", ""]
+        for col in range(self.program_table.columnCount()):
+            item = self.program_table.item(row, col)
+            if item is None:
+                self.program_table.setItem(row, col, QTableWidgetItem(defaults[col] if col < len(defaults) else ""))
+
+    def _write_joints_to_program_row(self, row: int, joints: List[float]) -> None:
+        if len(joints) != 6:
+            raise RuntimeError("need exactly 6 joint values")
+        self._ensure_program_row_items(row)
+
+        mode_item = self.program_table.item(row, 0)
+        if mode_item is not None and not mode_item.text().strip():
+            mode_item.setText("movej")
+
+        duration_item = self.program_table.item(row, 1)
+        if duration_item is not None and not duration_item.text().strip():
+            default_duration = float(self.controller.config.get("teach", {}).get("yaml_default_duration_s", 1.0))
+            duration_item.setText(str(default_duration))
+
+        speed_item = self.program_table.item(row, 2)
+        if speed_item is not None and not speed_item.text().strip():
+            default_speed = float(self.controller.config.get("teach", {}).get("yaml_default_speed_deg_s", 20.0))
+            speed_item.setText(str(default_speed))
+
+        for i, v in enumerate(joints):
+            item = self.program_table.item(row, 3 + i)
+            if item is None:
+                item = QTableWidgetItem("")
+                self.program_table.setItem(row, 3 + i, item)
+            item.setText(f"{float(v):.3f}")
 
     def _on_program_save(self) -> None:
         path, _ = QFileDialog.getSaveFileName(self, "Save Program", "programs/program.yaml", "YAML (*.yaml *.yml)")
@@ -1237,26 +1354,98 @@ class MainWindow(QMainWindow):
         defaults = ["movej", "1.0", "20.0", "0", "0", "0", "0", "0", "0", "", "", ""]
         for i, txt in enumerate(defaults):
             self.program_table.setItem(row, i, QTableWidgetItem(txt))
+        if self.program_table.rowCount() == 1:
+            self._program_anchor_row = 0
+            self._program_active_row = 0
+            self.program_table.selectRow(0)
+        self._refresh_program_highlight(force=True)
 
     def _on_program_del_row(self) -> None:
         row = self.program_table.currentRow()
         if row >= 0:
             self.program_table.removeRow(row)
+            rows = self.program_table.rowCount()
+            if rows <= 0:
+                self._program_anchor_row = -1
+                self._program_active_row = -1
+            else:
+                if self._program_anchor_row > row:
+                    self._program_anchor_row -= 1
+                self._program_anchor_row = max(0, min(self._program_anchor_row, rows - 1))
+                self._program_active_row = self._program_anchor_row
+                self.program_table.selectRow(self._program_anchor_row)
+            self._refresh_program_highlight(force=True)
+
+    def _on_program_selection_changed(self) -> None:
+        row = self.program_table.currentRow()
+        if row < 0:
+            return
+        status = self.controller.get_program_status()
+        if bool(status.get("running", False)):
+            return
+        self._program_anchor_row = row
+        self._program_active_row = row
+        self._refresh_program_highlight(force=True)
+
+    @staticmethod
+    def _remap_row_after_move(row: int, source_row: int, target_row: int) -> int:
+        if row < 0:
+            return row
+        if row == source_row:
+            return target_row
+        if source_row < target_row:
+            if source_row < row <= target_row:
+                return row - 1
+        else:
+            if target_row <= row < source_row:
+                return row + 1
+        return row
+
+    def _on_program_row_moved(self, source_row: int, target_row: int) -> None:
+        self._program_anchor_row = self._remap_row_after_move(self._program_anchor_row, source_row, target_row)
+        self._program_active_row = self._remap_row_after_move(self._program_active_row, source_row, target_row)
+        if self._program_anchor_row < 0 and self.program_table.rowCount() > 0:
+            self._program_anchor_row = 0
+        self._refresh_program_highlight(force=True)
 
     def _on_program_play(self) -> None:
         try:
+            status = self.controller.get_program_status()
+            if bool(status.get("running", False)):
+                if bool(status.get("paused", False)):
+                    self.controller.resume_program()
+                    self._pause_state = False
+                    self.btn_program_pause.setText("Pause")
+                    self._show_info("Program resumed")
+                else:
+                    self._show_info("Program already running")
+                return
+
+            if self.program_table.rowCount() <= 0:
+                raise RuntimeError("Program is empty")
             payload = self._program_from_table()
             self.controller.set_program(payload)
-            self.controller.start_program()
+            start_row = self.program_table.currentRow()
+            if start_row < 0:
+                start_row = self._program_anchor_row
+            if start_row < 0:
+                start_row = 0
+            if start_row >= self.program_table.rowCount():
+                start_row = self.program_table.rowCount() - 1
+            self._program_anchor_row = start_row
+            self._program_active_row = start_row
+            self.controller.start_program(start_step_index=start_row)
             self._pause_state = False
             self.btn_program_pause.setText("Pause")
+            self._refresh_program_highlight(force=True)
         except Exception as exc:
             self._show_error(str(exc))
 
     def _on_program_pause_resume(self) -> None:
-        if not self.controller.program_runner.is_running():
+        status = self.controller.get_program_status()
+        if not bool(status.get("running", False)):
             return
-        if self._pause_state:
+        if bool(status.get("paused", False)):
             self.controller.resume_program()
             self._pause_state = False
             self.btn_program_pause.setText("Pause")
@@ -1269,6 +1458,14 @@ class MainWindow(QMainWindow):
         self.controller.stop_program()
         self._pause_state = False
         self.btn_program_pause.setText("Pause")
+        if self.program_table.rowCount() > 0:
+            self._program_anchor_row = 0
+            self._program_active_row = 0
+            self.program_table.selectRow(0)
+        else:
+            self._program_anchor_row = -1
+            self._program_active_row = -1
+        self._refresh_program_highlight(force=True)
 
     def _on_zero_start(self) -> None:
         try:
@@ -1452,6 +1649,66 @@ class MainWindow(QMainWindow):
             ]
             for i, txt in enumerate(vals):
                 self.program_table.setItem(row, i, QTableWidgetItem(txt))
+        rows = self.program_table.rowCount()
+        if rows > 0:
+            if self._program_anchor_row < 0 or self._program_anchor_row >= rows:
+                self._program_anchor_row = 0
+            self._program_active_row = self._program_anchor_row
+            self.program_table.selectRow(self._program_anchor_row)
+        else:
+            self._program_anchor_row = -1
+            self._program_active_row = -1
+        self._refresh_program_highlight(force=True)
+
+    def _set_program_row_highlight(self, row: int, color: QColor | None) -> None:
+        if row < 0 or row >= self.program_table.rowCount():
+            return
+        for col in range(self.program_table.columnCount()):
+            item = self.program_table.item(row, col)
+            if item is None:
+                continue
+            if color is None:
+                item.setData(Qt.BackgroundRole, None)
+            else:
+                item.setData(Qt.BackgroundRole, color)
+
+    def _refresh_program_highlight(self, force: bool = False) -> None:
+        rows = self.program_table.rowCount()
+        if rows <= 0:
+            if self._program_highlight_row >= 0:
+                self._set_program_row_highlight(self._program_highlight_row, None)
+            self._program_highlight_row = -1
+            return
+
+        status = self.controller.get_program_status()
+        running = bool(status.get("running", False))
+        paused = bool(status.get("paused", False))
+        current_idx = int(status.get("current_step_index", -1))
+
+        if running:
+            target_row = current_idx
+            if target_row >= 0:
+                self._program_active_row = target_row
+        elif self._program_anchor_row >= 0:
+            target_row = self._program_anchor_row
+        elif self._program_active_row >= 0:
+            target_row = self._program_active_row
+        else:
+            target_row = 0
+
+        target_row = max(0, min(target_row, rows - 1))
+        if paused and self._program_active_row >= 0:
+            target_row = max(0, min(self._program_active_row, rows - 1))
+
+        if not force and target_row == self._program_highlight_row:
+            return
+
+        old_row = self._program_highlight_row
+        if old_row >= 0 and old_row != target_row:
+            self._set_program_row_highlight(old_row, None)
+
+        self._set_program_row_highlight(target_row, QColor("#fff3bf"))
+        self._program_highlight_row = target_row
 
     def _refresh_record_table(self) -> None:
         points = self.controller.get_record_points()
@@ -1536,16 +1793,29 @@ class MainWindow(QMainWindow):
                 self.event_log.verticalScrollBar().setValue(self.event_log.verticalScrollBar().maximum())
                 self._last_alarm_count = len(snap.alarms)
 
-            points = self.controller.get_record_points()
-            if len(points) < self._last_stream_points_len:
+            point_count = self.controller.get_record_point_count()
+            if point_count < self._last_stream_points_len:
                 self._last_stream_points_len = 0
-            if len(points) > self._last_stream_points_len:
-                new_points = points[self._last_stream_points_len :]
+            if point_count > self._last_stream_points_len:
+                new_points = self.controller.get_record_points_slice(self._last_stream_points_len, point_count)
                 for p in new_points:
                     line = f"t={p.t_s:.3f}s, joints={', '.join(f'{v:.3f}' for v in p.joints_deg)}"
                     self.teach_live_log.appendPlainText(line)
-                self._last_stream_points_len = len(points)
+                self._last_stream_points_len = point_count
 
+            prog_status = self.controller.get_program_status()
+            if bool(prog_status.get("running", False)):
+                if bool(prog_status.get("paused", False)):
+                    self._pause_state = True
+                    self.btn_program_pause.setText("Resume")
+                else:
+                    self._pause_state = False
+                    self.btn_program_pause.setText("Pause")
+            elif self._pause_state:
+                self._pause_state = False
+                self.btn_program_pause.setText("Pause")
+
+            self._refresh_program_highlight()
             self._refresh_mode_debug(snap, model_status)
         except Exception as exc:
             msg = f"ui refresh: {exc}"

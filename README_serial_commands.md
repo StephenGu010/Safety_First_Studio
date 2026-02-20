@@ -205,3 +205,21 @@ When using Safety First Studio `Terminal` tab, emergency-stop behavior is:
 3. If host serial is currently disconnected, app attempts temporary short-connect on configured serial port and sends the same chain.
 
 This ensures script lockup or missing `!DISABLE` can still be recovered from the GUI emergency button.
+
+---
+
+## 11. 关于 `ok 2 INT_POINT` / `ok 0` 的来源（上位机常见疑问）
+
+这两类回包通常不是你手工在 Console 里发送的“业务动作”，而是上位机同步轮询产生的状态回包：
+
+1. `ok 2 INT_POINT`：
+   - 来自 `#GETMODE` 轮询。
+   - 含义：当前模式是 2（`INT_POINT`）。
+2. `ok 0` / `ok 1`：
+   - 来自 `#GETENABLE` 轮询。
+   - 含义：当前使能状态（0=未使能，1=已使能）。
+
+补充：
+
+1. `!START` 只负责使能，不会自动回到起始点位。
+2. 如果要“回起始姿态后再开始”，需要你显式先发回位动作（例如 Program 第一帧）。

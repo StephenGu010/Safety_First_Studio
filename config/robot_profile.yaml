@@ -98,10 +98,20 @@ rviz:
   auto_backup_prefix: backup_before_auto
   auto_fixed_frame: base_link
   auto_run_preflight: true
+  env_mode: system_ros_subprocess
+  python_cmd: auto
+  auto_detect_ros: true
+  preferred_distro: humble
+  preflight_block_policy: critical_only
+  urdf_resource_mode: auto_fallback
+  rsp_launch_mode: params_file
+  temp_runtime_dir: .runtime/rviz
+  preflight_rsp_probe_timeout_s: 2.5
+  session_overrides: {}
 logging:
   enable: true
   dir: logs
   file_prefix: safety_first_studio
   max_files: 10
 ui:
-  startup_window: full_screen
+  startup_window: maximized

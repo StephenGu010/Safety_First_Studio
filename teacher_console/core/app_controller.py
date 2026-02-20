@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import datetime
+import json
 import os
 import re
 import shlex
@@ -25,8 +26,49 @@ from .state_store import StateStore
 from .terminal_runtime import TerminalRuntime
 from .teach_recorder import TeachRecorder
 from .urdf_utils import extract_revolute_joint_names, fallback_joint_names
+from .urdf_resource_resolver import prepare_urdf_for_rviz_runtime
 from .runtime_logger import RuntimeLogger
-from .rviz_profile_builder import write_default_rviz
+from .ros_env_detector import RosEnvDetector
+
+_RVIZ_BUILDER_FALLBACK = False
+_RVIZ_BUILDER_IMPORT_ERROR = ""
+
+try:
+    from .rviz_profile_builder import write_default_rviz
+except ImportError as exc:
+    _RVIZ_BUILDER_FALLBACK = True
+    _RVIZ_BUILDER_IMPORT_ERROR = str(exc)
+
+    def write_default_rviz(path: str, fixed_frame: str = "base_link") -> str:
+        frame = str(fixed_frame).strip() or "base_link"
+        target = Path(path).expanduser().resolve()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        content = (
+            "Panels:\n"
+            "  - Class: rviz_common/Displays\n"
+            "    Name: Displays\n"
+            "Visualization Manager:\n"
+            "  Displays:\n"
+            "    - Class: rviz_default_plugins/Grid\n"
+            "      Name: Grid\n"
+            "      Enabled: true\n"
+            "      Plane: XY\n"
+            "      Value: true\n"
+            "    - Class: rviz_default_plugins/RobotModel\n"
+            "      Name: RobotModel\n"
+            "      Enabled: true\n"
+            "      Description Topic:\n"
+            "        Value: /robot_description\n"
+            "      Value: true\n"
+            "  Global Options:\n"
+            f"    Fixed Frame: {frame}\n"
+            "  Tools:\n"
+            "    - Class: rviz_default_plugins/Interact\n"
+            "    - Class: rviz_default_plugins/MoveCamera\n"
+            "    - Class: rviz_default_plugins/Select\n"
+        )
+        target.write_text(content, encoding="utf-8")
+        return str(target)
 
 
 def _vec6(values: Iterable[float], default: float = 0.0) -> List[float]:
@@ -60,6 +102,12 @@ class AppController:
         self.config = self._load_config(config_path)
         self.logger = RuntimeLogger(Path(config_path).resolve().parent.parent, self.config.get("logging", {}))
         self.state = StateStore()
+        if _RVIZ_BUILDER_FALLBACK:
+            self.append_log(
+                "WARN",
+                "RVIZ",
+                f"rviz_profile_builder import failed, using fallback writer: {_RVIZ_BUILDER_IMPORT_ERROR}",
+            )
         self.model_error = "model not loaded"
         self.model_meta: Dict[str, object] = {
             "loaded": False,
@@ -109,6 +157,9 @@ class AppController:
             prompt_text=str(terminal_cfg.get("prompt_text", "sfs$ ")),
         )
         self.rviz_runtime = RvizRuntime()
+        self.ros_env_detector = RosEnvDetector()
+        self._rviz_session_overrides: Dict[str, object] = {}
+        self._rviz_last_env_detection: Dict[str, object] = {}
         self._terminal_output_callback: Optional[Callable[[str], None]] = None
         self._rviz_output_callback: Optional[Callable[[str], None]] = None
         self.terminal_runtime.set_output_callback(self._on_terminal_runtime_output)
@@ -198,6 +249,16 @@ class AppController:
         cfg["rviz"].setdefault("auto_backup_prefix", "backup_before_auto")
         cfg["rviz"].setdefault("auto_fixed_frame", "base_link")
         cfg["rviz"].setdefault("auto_run_preflight", True)
+        cfg["rviz"].setdefault("env_mode", "system_ros_subprocess")
+        cfg["rviz"].setdefault("python_cmd", "auto")
+        cfg["rviz"].setdefault("auto_detect_ros", True)
+        cfg["rviz"].setdefault("preferred_distro", "humble")
+        cfg["rviz"].setdefault("preflight_block_policy", "critical_only")
+        cfg["rviz"].setdefault("urdf_resource_mode", "auto_fallback")
+        cfg["rviz"].setdefault("rsp_launch_mode", "params_file")
+        cfg["rviz"].setdefault("temp_runtime_dir", ".runtime/rviz")
+        cfg["rviz"].setdefault("preflight_rsp_probe_timeout_s", 2.5)
+        cfg["rviz"].setdefault("session_overrides", {})
 
         cfg.setdefault("logging", {})
         cfg["logging"].setdefault("enable", True)
@@ -206,7 +267,7 @@ class AppController:
         cfg["logging"].setdefault("max_files", 10)
 
         cfg.setdefault("ui", {})
-        cfg["ui"].setdefault("startup_window", "full_screen")
+        cfg["ui"].setdefault("startup_window", "maximized")
         return cfg
 
     def save_config(self) -> None:
@@ -420,6 +481,74 @@ class AppController:
     def set_rviz_output_callback(self, callback: Optional[Callable[[str], None]]) -> None:
         self._rviz_output_callback = callback
 
+    def _merged_rviz_config(self) -> Dict[str, object]:
+        merged = dict(self.config.setdefault("rviz", {}))
+        for key, value in self._rviz_session_overrides.items():
+            merged[str(key)] = value
+        return merged
+
+    def get_rviz_effective_config(self) -> Dict[str, object]:
+        return dict(self._merged_rviz_config())
+
+    def detect_ros_environment(self) -> Dict[str, object]:
+        rviz_cfg = self._merged_rviz_config()
+        timeout_s = float(rviz_cfg.get("preflight_timeout_s", 5.0))
+        detection = self.ros_env_detector.detect(
+            ros_setup_cmd=str(rviz_cfg.get("ros_setup_cmd", "")).strip(),
+            workspace_setup_cmd=str(rviz_cfg.get("workspace_setup_cmd", "")).strip(),
+            preferred_distro=str(rviz_cfg.get("preferred_distro", "humble")).strip() or "humble",
+            auto_detect=bool(rviz_cfg.get("auto_detect_ros", True)),
+            timeout_s=timeout_s,
+        )
+        detection["env_mode"] = str(rviz_cfg.get("env_mode", "system_ros_subprocess")).strip() or "system_ros_subprocess"
+        self._rviz_last_env_detection = dict(detection)
+        return detection
+
+    def suggest_rviz_env_fixes(self, apply_session: bool = True, persist: bool = False) -> Dict[str, object]:
+        rviz_cfg = self.config.setdefault("rviz", {})
+        detection = self.detect_ros_environment()
+        suggested_fields: Dict[str, object] = {}
+
+        selected_setup = str(detection.get("selected_ros_setup_cmd", "")).strip()
+        if selected_setup:
+            suggested_fields["ros_setup_cmd"] = selected_setup
+
+        bridge_python = str(detection.get("bridge_python_cmd", "")).strip()
+        if bridge_python:
+            suggested_fields["python_cmd"] = bridge_python
+
+        suggested_fields["env_mode"] = "system_ros_subprocess"
+
+        applied_session: Dict[str, object] = {}
+        if apply_session:
+            for key, value in suggested_fields.items():
+                self._rviz_session_overrides[str(key)] = value
+                applied_session[str(key)] = value
+
+        applied_persisted: Dict[str, object] = {}
+        if persist:
+            for key, value in suggested_fields.items():
+                rviz_cfg[str(key)] = value
+                applied_persisted[str(key)] = value
+            self.save_config()
+
+        self.append_log(
+            "INFO",
+            "RVIZ_ENV",
+            f"rviz env suggestions generated; session={bool(apply_session)} persist={bool(persist)}",
+        )
+        if applied_session:
+            self.append_log("INFO", "RVIZ_ENV", f"session overrides applied: {applied_session}")
+        if applied_persisted:
+            self.append_log("INFO", "RVIZ_ENV", f"config persisted: {applied_persisted}")
+
+        return {
+            "detection": detection,
+            "suggested_fields": suggested_fields,
+            "applied_session": applied_session,
+            "applied_persisted": applied_persisted,
+        }
+
     def _build_rviz_setup_prefix(self, cfg: Dict) -> str:
         cmds: List[str] = []
         ros_setup = str(cfg.get("ros_setup_cmd", "")).strip()
@@ -448,6 +577,24 @@ class AppController:
         except Exception as exc:
             return 125, "", str(exc)
 
+    def _write_rviz_diagnose_report(self, payload: Dict[str, object]) -> str:
+        try:
+            log_file = str(self.get_log_file_path()).strip()
+            if log_file:
+                out_dir = Path(log_file).resolve().parent
+            else:
+                out_dir = (Path(self.config_path).resolve().parent.parent / "logs").resolve()
+            out_dir.mkdir(parents=True, exist_ok=True)
+            ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+            report_path = out_dir / f"rviz_diagnose_{ts}.json"
+            report_path.write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            return str(report_path)
+        except Exception:
+            return ""
+
     @staticmethod
     def _extract_rviz_fixed_frame(cfg_text: str) -> str:
         m = re.search(r"Fixed Frame:\s*([^\n\r]+)", str(cfg_text or ""))
@@ -470,41 +617,271 @@ class AppController:
                 names.append(name)
         return names
 
-    def run_rviz_preflight(self) -> Dict[str, object]:
-        rviz_cfg = self.config.setdefault("rviz", {})
-        checks: List[Dict[str, object]] = []
+    def _rviz_runtime_root(self, rviz_cfg: Dict[str, object]) -> Path:
+        project_root = Path(self.config_path).resolve().parent.parent
+        rel = str(rviz_cfg.get("temp_runtime_dir", ".runtime/rviz")).strip() or ".runtime/rviz"
+        root = (project_root / rel).resolve()
+        root.mkdir(parents=True, exist_ok=True)
+        return root
 
-        def add_check(name: str, ok: bool, detail: str, hint: str = "") -> None:
-            checks.append({"name": name, "ok": bool(ok), "detail": str(detail), "hint": str(hint)})
-
+    def prepare_rviz_urdf_for_runtime(
+        self,
+        rviz_cfg: Dict[str, object],
+        setup_prefix: str,
+        urdf_path: str,
+    ) -> Dict[str, object]:
+        mode = str(rviz_cfg.get("urdf_resource_mode", "auto_fallback")).strip().lower() or "auto_fallback"
         timeout_s = float(rviz_cfg.get("preflight_timeout_s", 5.0))
+        runtime_root = self._rviz_runtime_root(rviz_cfg)
+        prepared = prepare_urdf_for_rviz_runtime(
+            urdf_path=urdf_path,
+            setup_prefix=setup_prefix,
+            runtime_dir=str(runtime_root),
+            mode=mode,
+            timeout_s=timeout_s,
+        )
+        return {
+            "source_urdf_path": prepared.source_urdf_path,
+            "runtime_urdf_path": prepared.runtime_urdf_path,
+            "used_fallback": bool(prepared.used_fallback),
+            "package_roots": dict(prepared.package_roots),
+            "package_from_ros": dict(prepared.package_from_ros),
+            "rewritten_uris": list(prepared.rewritten_uris),
+            "missing_uris": list(prepared.missing_uris),
+            "diagnostics": list(prepared.diagnostics),
+            "mode": mode,
+        }
+
+    def build_rsp_params_file(self, urdf_runtime_path: str, rviz_cfg: Dict[str, object]) -> str:
+        urdf_text = Path(urdf_runtime_path).read_text(encoding="utf-8", errors="ignore")
+        runtime_root = self._rviz_runtime_root(rviz_cfg)
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        out_path = (runtime_root / f"rsp_params_{ts}.yaml").resolve()
+        payload = {
+            "robot_state_publisher": {
+                "ros__parameters": {
+                    "robot_description": urdf_text,
+                }
+            }
+        }
+        out_path.write_text(
+            yaml.safe_dump(payload, sort_keys=False, allow_unicode=True),
+            encoding="utf-8",
+        )
+        return str(out_path)
+
+    def _probe_rsp_launch(self, setup_prefix: str, rsp_cmd: str, probe_timeout_s: float) -> tuple[bool, str]:
+        marker = "__SFS_RSP_PROBE_ALIVE__"
+        probe = (
+            f"({rsp_cmd}) & __pid=$!; "
+            f"sleep {max(0.2, float(probe_timeout_s)):.2f}; "
+            f"if kill -0 $__pid 2>/dev/null; then "
+            f"kill $__pid >/dev/null 2>&1; wait $__pid >/dev/null 2>&1; "
+            f"echo {marker}; exit 0; "
+            f"else wait $__pid; exit $?; fi"
+        )
+        rc, out, err = self._run_shell_with_setup(setup_prefix, probe, probe_timeout_s + 1.5)
+        text = (out + "\n" + err).strip()
+        tail = text[-500:] if text else ""
+        if marker in out:
+            return True, "process stayed alive during probe window"
+        detail = tail or f"return code {rc}"
+        return False, detail
+
+    def build_rviz_runtime_plan(self) -> Dict[str, object]:
+        rviz_cfg = self._merged_rviz_config()
+        detection = self.detect_ros_environment()
+        selected_setup = str(detection.get("selected_ros_setup_cmd", "")).strip()
+
+        shell_cfg = dict(rviz_cfg)
+        if selected_setup:
+            shell_cfg["ros_setup_cmd"] = selected_setup
+        setup_prefix = self._build_rviz_setup_prefix(shell_cfg)
+
+        urdf_path = self.get_resolved_urdf_path()
+        if not urdf_path:
+            raise RuntimeError("urdf_path is empty")
+        urdf_prepared = self.prepare_rviz_urdf_for_runtime(
+            rviz_cfg=shell_cfg,
+            setup_prefix=setup_prefix,
+            urdf_path=urdf_path,
+        )
+        runtime_urdf = str(urdf_prepared.get("runtime_urdf_path", "")).strip() or urdf_path
+
+        rsp_mode = str(shell_cfg.get("rsp_launch_mode", "params_file")).strip().lower() or "params_file"
+        rsp_params_file = ""
+        rsp_effective = ""
+
+        if rsp_mode == "params_file":
+            rsp_params_file = self.build_rsp_params_file(runtime_urdf, shell_cfg)
+            rsp_effective = (
+                "ros2 run robot_state_publisher robot_state_publisher --ros-args "
+                f"--params-file {shlex.quote(rsp_params_file)}"
+            )
+        else:
+            rsp_tpl = str(shell_cfg.get("rsp_cmd_template", "")).strip()
+            if not rsp_tpl:
+                raise RuntimeError("rviz.rsp_cmd_template is empty")
+            vars_map = {
+                "urdf_path": runtime_urdf,
+                "urdf_path_q": shlex.quote(runtime_urdf),
+                "rviz_config_path": str(shell_cfg.get("rviz_config_path", "")).strip(),
+                "rviz_config_path_q": shlex.quote(str(shell_cfg.get("rviz_config_path", "")).strip()),
+            }
+            unresolved = [m for m in re.findall(r"\{([^{}]+)\}", rsp_tpl) if m not in vars_map]
+            if unresolved:
+                raise RuntimeError(f"rsp template unresolved placeholders: {', '.join(sorted(set(unresolved)))}")
+            rsp_effective = rsp_tpl.format(**vars_map)
+
+        bridge_python_cmd = str(detection.get("bridge_python_cmd", shell_cfg.get("python_cmd", "python3"))).strip()
+        if not bridge_python_cmd:
+            bridge_python_cmd = "/usr/bin/python3"
+
+        return {
+            "detection": detection,
+            "runtime_cfg": shell_cfg,
+            "setup_prefix": setup_prefix,
+            "urdf_path": urdf_path,
+            "urdf_prepared": urdf_prepared,
+            "runtime_urdf_path": runtime_urdf,
+            "rsp_launch_mode": rsp_mode,
+            "rsp_params_file": rsp_params_file,
+            "rsp_effective_cmd": rsp_effective,
+            "bridge_python_cmd": bridge_python_cmd,
+        }
+
+    def run_rviz_preflight(self) -> Dict[str, object]:
+        rviz_cfg = self._merged_rviz_config()
+        checks: List[Dict[str, object]] = []
+        timeout_s = float(rviz_cfg.get("preflight_timeout_s", 5.0))
+        block_policy = str(rviz_cfg.get("preflight_block_policy", "critical_only")).strip().lower() or "critical_only"
         urdf_path = self.get_resolved_urdf_path()
         require_cfg = bool(rviz_cfg.get("require_config_file", True))
         rviz_cfg_path = str(rviz_cfg.get("rviz_config_path", "")).strip()
+        detection = self.detect_ros_environment()
+        selected = detection.get("selected", {}) if isinstance(detection.get("selected"), dict) else {}
+        selected_setup = str(detection.get("selected_ros_setup_cmd", "")).strip()
+        bridge_python_cmd = str(detection.get("bridge_python_cmd", "")).strip() or "/usr/bin/python3"
+        runtime_plan: Dict[str, object] = {}
+
+        def add_check(
+            check_id: str,
+            name: str,
+            ok: bool,
+            detail: str,
+            hint: str = "",
+            severity: str = "error",
+            critical: Optional[bool] = None,
+            suggestion: str = "",
+            command: str = "",
+        ) -> None:
+            sev = str(severity or "error").strip().lower()
+            crit = bool(critical if critical is not None else sev == "error")
+            checks.append(
+                {
+                    "check_id": str(check_id),
+                    "name": str(name),
+                    "ok": bool(ok),
+                    "detail": str(detail),
+                    "hint": str(hint),
+                    "severity": sev,
+                    "critical": crit,
+                    "suggestion": str(suggestion),
+                    "command": str(command),
+                }
+            )
+
+        if selected_setup:
+            add_check(
+                "env.selected_setup",
+                "ROS setup selected",
+                True,
+                selected_setup,
+                severity="info",
+                critical=False,
+            )
+        else:
+            add_check(
+                "env.selected_setup",
+                "ROS setup selected",
+                False,
+                "no ROS setup command selected",
+                hint="Configure ros_setup_cmd or enable auto_detect_ros",
+                severity="error",
+                critical=True,
+                suggestion="Click 'Apply Suggestions (Session)' in RViz tab",
+            )
 
         if not urdf_path:
-            add_check("URDF path", False, "model.urdf_path is empty", "Select URDF in top toolbar first")
+            add_check(
+                "urdf.path",
+                "URDF path",
+                False,
+                "model.urdf_path is empty",
+                hint="Select URDF in top toolbar first",
+                severity="error",
+                critical=True,
+            )
             urdf_exists = False
         else:
             urdf_exists = os.path.exists(urdf_path)
-            add_check("URDF exists", urdf_exists, urdf_path, "Check file path and permission")
+            add_check(
+                "urdf.exists",
+                "URDF exists",
+                urdf_exists,
+                urdf_path,
+                hint="Check file path and permission",
+                severity="error",
+                critical=True,
+            )
 
         if urdf_exists:
             try:
                 ET.parse(urdf_path)
-                add_check("URDF parse", True, "xml parse ok")
+                add_check("urdf.parse", "URDF parse", True, "xml parse ok", severity="info", critical=False)
             except Exception as exc:
-                add_check("URDF parse", False, str(exc), "Fix URDF syntax or xacro expansion result")
+                add_check(
+                    "urdf.parse",
+                    "URDF parse",
+                    False,
+                    str(exc),
+                    hint="Fix URDF syntax or xacro expansion result",
+                    severity="error",
+                    critical=True,
+                )
 
         if require_cfg:
             if not rviz_cfg_path:
-                add_check("RViz config", False, "rviz_config_path is empty", "Select and save a .rviz file")
+                add_check(
+                    "rviz.cfg.path",
+                    "RViz config",
+                    False,
+                    "rviz_config_path is empty",
+                    hint="Select and save a .rviz file",
+                    severity="error",
+                    critical=True,
+                )
             elif not os.path.exists(rviz_cfg_path):
-                add_check("RViz config", False, f"not found: {rviz_cfg_path}", "Check RViz config path")
+                add_check(
+                    "rviz.cfg.path",
+                    "RViz config",
+                    False,
+                    f"not found: {rviz_cfg_path}",
+                    hint="Check RViz config path",
+                    severity="error",
+                    critical=True,
+                )
             else:
-                add_check("RViz config", True, rviz_cfg_path)
+                add_check("rviz.cfg.path", "RViz config", True, rviz_cfg_path, severity="info", critical=False)
         else:
-            add_check("RViz config", bool(rviz_cfg_path), rviz_cfg_path or "optional")
+            add_check(
+                "rviz.cfg.path",
+                "RViz config",
+                bool(rviz_cfg_path),
+                rviz_cfg_path or "optional",
+                severity="warning",
+                critical=False,
+            )
 
         joint_names: List[str] = []
         configured = rviz_cfg.get("joint_names", [])
@@ -512,17 +889,40 @@ class AppController:
             joint_names = [str(v).strip() for v in configured if str(v).strip()]
         if len(joint_names) >= 6:
             joint_names = joint_names[:6]
-        else:
-            if urdf_exists:
-                try:
-                    joint_names = extract_revolute_joint_names(urdf_path, limit=6)
-                except Exception as exc:
-                    add_check("Joint name resolve", False, str(exc), "Fill 6 joint names manually in RViz tab")
+        elif urdf_exists:
+            try:
+                joint_names = extract_revolute_joint_names(urdf_path, limit=6)
+                add_check(
+                    "joint.auto_resolve",
+                    "Joint names auto resolve",
+                    True,
+                    ",".join(joint_names),
+                    severity="info",
+                    critical=False,
+                )
+            except Exception as exc:
+                add_check(
+                    "joint.auto_resolve",
+                    "Joint names auto resolve",
+                    False,
+                    str(exc),
+                    hint="Fill 6 joint names manually in RViz tab",
+                    severity="error",
+                    critical=True,
+                )
 
         if len(joint_names) == 6:
-            add_check("Joint name count", True, ",".join(joint_names))
+            add_check("joint.count", "Joint name count", True, ",".join(joint_names), severity="info", critical=False)
         else:
-            add_check("Joint name count", False, f"need 6 names, got {len(joint_names)}", "Configure exactly 6 joint names")
+            add_check(
+                "joint.count",
+                "Joint name count",
+                False,
+                f"need 6 names, got {len(joint_names)}",
+                hint="Configure exactly 6 joint names",
+                severity="error",
+                critical=True,
+            )
 
         if urdf_exists and len(joint_names) == 6:
             try:
@@ -530,67 +930,325 @@ class AppController:
                 missing = [n for n in joint_names if n not in urdf_joint_names]
                 if missing:
                     add_check(
+                        "joint.in_urdf",
                         "Joint names in URDF",
                         False,
                         f"missing: {', '.join(missing)}",
-                        "Joint names must exactly match URDF names",
+                        hint="Joint names must exactly match URDF names",
+                        severity="error",
+                        critical=True,
                     )
                 else:
-                    add_check("Joint names in URDF", True, "all matched")
+                    add_check("joint.in_urdf", "Joint names in URDF", True, "all matched", severity="info", critical=False)
             except Exception as exc:
-                add_check("Joint names in URDF", False, str(exc), "Check URDF joint definitions")
+                add_check(
+                    "joint.in_urdf",
+                    "Joint names in URDF",
+                    False,
+                    str(exc),
+                    hint="Check URDF joint definitions",
+                    severity="error",
+                    critical=True,
+                )
 
         if rviz_cfg_path and os.path.exists(rviz_cfg_path):
             try:
                 cfg_text = Path(rviz_cfg_path).read_text(encoding="utf-8", errors="ignore")
                 has_robot_model = "rviz_default_plugins/RobotModel" in cfg_text or "Class: RobotModel" in cfg_text
                 add_check(
+                    "rviz.robot_model",
                     "RViz RobotModel display",
                     has_robot_model,
                     "RobotModel found" if has_robot_model else "RobotModel display missing",
-                    "In RViz: Add -> RobotModel, then save .rviz",
+                    hint="In RViz: Add -> RobotModel, then save .rviz",
+                    severity="warning",
+                    critical=False,
                 )
                 fixed_frame = self._extract_rviz_fixed_frame(cfg_text)
                 if fixed_frame:
                     if fixed_frame.lower() == "map":
                         add_check(
+                            "rviz.fixed_frame",
                             "RViz Fixed Frame",
                             False,
                             "Fixed Frame is map",
-                            "Change to base_link and save the .rviz file",
+                            hint="Change to base_link and save the .rviz file",
+                            severity="warning",
+                            critical=False,
                         )
                     else:
-                        add_check("RViz Fixed Frame", True, fixed_frame)
+                        add_check(
+                            "rviz.fixed_frame",
+                            "RViz Fixed Frame",
+                            True,
+                            fixed_frame,
+                            severity="info",
+                            critical=False,
+                        )
                 else:
-                    add_check("RViz Fixed Frame", False, "Fixed Frame not found in config", "Set Fixed Frame in Global Options")
+                    add_check(
+                        "rviz.fixed_frame",
+                        "RViz Fixed Frame",
+                        False,
+                        "Fixed Frame not found in config",
+                        hint="Set Fixed Frame in Global Options",
+                        severity="warning",
+                        critical=False,
+                    )
             except Exception as exc:
-                add_check("RViz config parse", False, str(exc), "Check RViz config content")
+                add_check(
+                    "rviz.cfg.parse",
+                    "RViz config parse",
+                    False,
+                    str(exc),
+                    hint="Check RViz config content",
+                    severity="error",
+                    critical=True,
+                )
 
-        setup_prefix = self._build_rviz_setup_prefix(rviz_cfg)
-        for name, cmd, hint in [
-            ("ros2 command", "command -v ros2", "Check ros_setup_cmd/workspace_setup_cmd"),
-            ("rviz2 command", "command -v rviz2", "Install ros-humble-rviz2"),
-            ("robot_state_publisher command", "command -v robot_state_publisher", "Install ros-humble-robot-state-publisher"),
-        ]:
-            rc, out, err = self._run_shell_with_setup(setup_prefix, cmd, timeout_s)
-            detail = (out.strip() or err.strip() or f"return code {rc}")
-            add_check(name, rc == 0, detail, hint)
+        rsp_launch_mode = str(rviz_cfg.get("rsp_launch_mode", "params_file")).strip().lower() or "params_file"
+        rsp_tpl = str(rviz_cfg.get("rsp_cmd_template", "")).strip()
+        if rsp_launch_mode == "params_file":
+            add_check(
+                "rsp.template",
+                "RSP launch mode",
+                True,
+                "params_file",
+                hint="RSP command template is optional in params_file mode",
+                severity="info",
+                critical=False,
+            )
+        else:
+            if not rsp_tpl:
+                add_check(
+                    "rsp.template",
+                    "RSP command template",
+                    False,
+                    "rviz.rsp_cmd_template is empty",
+                    hint="Fill RSP command in RViz tab",
+                    severity="error",
+                    critical=True,
+                )
+            else:
+                unresolved = [
+                    m
+                    for m in re.findall(r"\{([^{}]+)\}", rsp_tpl)
+                    if m not in ("urdf_path", "urdf_path_q", "rviz_config_path", "rviz_config_path_q")
+                ]
+                if unresolved:
+                    add_check(
+                        "rsp.template",
+                        "RSP command template",
+                        False,
+                        f"unresolved placeholders: {', '.join(sorted(set(unresolved)))}",
+                        hint="Use only {urdf_path}/{urdf_path_q}/{rviz_config_path}/{rviz_config_path_q}",
+                        severity="error",
+                        critical=True,
+                    )
+                else:
+                    try:
+                        vars_map = {
+                            "urdf_path": urdf_path,
+                            "urdf_path_q": shlex.quote(urdf_path) if urdf_path else "",
+                            "rviz_config_path": rviz_cfg_path,
+                            "rviz_config_path_q": shlex.quote(rviz_cfg_path) if rviz_cfg_path else "",
+                        }
+                        preview = rsp_tpl.format(**vars_map)
+                        add_check(
+                            "rsp.template",
+                            "RSP command template",
+                            bool(preview.strip()),
+                            preview.strip() or "empty after format",
+                            hint="Check RSP command and URDF placeholder",
+                            severity="error",
+                            critical=True,
+                        )
+                    except Exception as exc:
+                        add_check(
+                            "rsp.template",
+                            "RSP command template",
+                            False,
+                            str(exc),
+                            hint="Fix template placeholders or quoting",
+                            severity="error",
+                            critical=True,
+                        )
 
-        rc, out, err = self._run_shell_with_setup(
-            setup_prefix,
-            "python3 -c \"import rclpy; print('rclpy ok')\"",
-            timeout_s,
+        add_check(
+            "env.ros2",
+            "ros2 command",
+            bool(selected.get("ros2_ok", False)),
+            str(selected.get("ros2_detail", "")) or "unknown",
+            hint="Check ros_setup_cmd/workspace_setup_cmd",
+            severity="error",
+            critical=True,
+            command="command -v ros2",
         )
         add_check(
+            "env.rviz2",
+            "rviz2 command",
+            bool(selected.get("rviz2_ok", False)),
+            str(selected.get("rviz2_detail", "")) or "unknown",
+            hint="Install ros-humble-rviz2 (or matching distro)",
+            severity="error",
+            critical=True,
+            command="command -v rviz2",
+        )
+
+        shell_cfg = dict(rviz_cfg)
+        if selected_setup:
+            shell_cfg["ros_setup_cmd"] = selected_setup
+        setup_prefix = self._build_rviz_setup_prefix(shell_cfg)
+
+        rsp_ok = False
+        rsp_cmd = "ros2 pkg executables robot_state_publisher"
+        rc_rsp, out_rsp, err_rsp = self._run_shell_with_setup(setup_prefix, rsp_cmd, timeout_s)
+        rsp_detail = out_rsp.strip() or err_rsp.strip() or f"return code {rc_rsp}"
+        if rc_rsp == 0 and "robot_state_publisher" in out_rsp:
+            rsp_ok = True
+        if not rsp_ok:
+            rsp_fallback_cmd = "ros2 pkg prefix robot_state_publisher"
+            rc_fb, out_fb, err_fb = self._run_shell_with_setup(setup_prefix, rsp_fallback_cmd, timeout_s)
+            if rc_fb == 0:
+                rsp_ok = True
+                rsp_detail = f"{rsp_detail} | fallback prefix: {out_fb.strip() or err_fb.strip()}"
+            else:
+                rsp_detail = f"{rsp_detail} | fallback: {out_fb.strip() or err_fb.strip() or f'return code {rc_fb}'}"
+
+        add_check(
+            "env.rsp_pkg",
+            "robot_state_publisher package",
+            rsp_ok,
+            rsp_detail,
+            hint="Install ros-humble-robot-state-publisher (or matching distro)",
+            severity="error",
+            critical=True,
+            command=rsp_cmd,
+        )
+
+        py_parts = shlex.split(bridge_python_cmd)
+        py_cmd = " ".join([shlex.quote(v) for v in py_parts]) if py_parts else "python3"
+        rclpy_cmd = f"{py_cmd} -c \"import rclpy,sys; print('rclpy ok'); print(sys.executable)\""
+        rc, out, err = self._run_shell_with_setup(setup_prefix, rclpy_cmd, timeout_s)
+        add_check(
+            "env.rclpy",
             "rclpy import",
             rc == 0,
             out.strip() or err.strip() or f"return code {rc}",
-            "If failed: use system Python or switch to a ROS-enabled env",
+            hint="Switch RViz bridge to system ROS python or install ROS bindings in current env",
+            severity="error",
+            critical=True,
+            command=rclpy_cmd,
         )
 
-        ok = all(bool(c.get("ok", False)) for c in checks)
-        self.append_log("INFO", "RVIZ_PRE", f"preflight {'ok' if ok else 'failed'} with {len(checks)} checks")
-        return {"ok": ok, "checks": checks, "joint_names": joint_names}
+        try:
+            runtime_plan = self.build_rviz_runtime_plan()
+            prepared = runtime_plan.get("urdf_prepared", {})
+            if not isinstance(prepared, dict):
+                prepared = {}
+
+            missing_uris = [str(v).strip() for v in prepared.get("missing_uris", []) if str(v).strip()]
+            rewritten_uris = [str(v).strip() for v in prepared.get("rewritten_uris", []) if str(v).strip()]
+            runtime_urdf_path = str(runtime_plan.get("runtime_urdf_path", urdf_path)).strip() or urdf_path
+            used_fallback = bool(prepared.get("used_fallback", False))
+
+            if missing_uris:
+                add_check(
+                    "urdf.resource_resolve",
+                    "URDF package resource resolve",
+                    False,
+                    f"unresolved package uri count={len(missing_uris)}",
+                    hint="Check package path or install/source the URDF package workspace",
+                    severity="error",
+                    critical=True,
+                    suggestion="Use auto_fallback and ensure meshes exist under package root",
+                )
+            else:
+                detail = (
+                    f"fallback to file:// with {len(rewritten_uris)} replacements"
+                    if used_fallback
+                    else "all package resources resolved via ros2 package path"
+                )
+                add_check(
+                    "urdf.resource_resolve",
+                    "URDF package resource resolve",
+                    True,
+                    f"{detail} | runtime urdf: {runtime_urdf_path}",
+                    severity="warning" if used_fallback else "info",
+                    critical=False,
+                )
+
+            rsp_effective_cmd = str(runtime_plan.get("rsp_effective_cmd", "")).strip()
+            probe_timeout_s = float(rviz_cfg.get("preflight_rsp_probe_timeout_s", 2.5))
+            probe_ok, probe_detail = self._probe_rsp_launch(setup_prefix, rsp_effective_cmd, probe_timeout_s)
+            add_check(
+                "rsp.launch_probe",
+                "RSP launch probe",
+                probe_ok,
+                probe_detail,
+                hint="Check URDF content, rsp params, and ros_setup/workspace_setup chain",
+                severity="error",
+                critical=True,
+                command=rsp_effective_cmd,
+                suggestion="Open RViz log and copy rsp tail for diagnosis",
+            )
+        except Exception as exc:
+            add_check(
+                "runtime.plan",
+                "RViz runtime plan",
+                False,
+                str(exc),
+                hint="Check rviz settings: rsp_launch_mode / urdf_resource_mode / rsp template",
+                severity="error",
+                critical=True,
+            )
+
+        all_ok = all(bool(c.get("ok", False)) for c in checks)
+        if block_policy == "all":
+            blocking_failed = any(not bool(c.get("ok", False)) for c in checks)
+        elif block_policy == "none":
+            blocking_failed = False
+        else:
+            blocking_failed = any((not bool(c.get("ok", False))) and bool(c.get("critical", False)) for c in checks)
+
+        report_payload = {
+            "time": datetime.now().isoformat(timespec="seconds"),
+            "checks": checks,
+            "detection": detection,
+            "effective_config": {
+                "ros_setup_cmd": str(shell_cfg.get("ros_setup_cmd", "")).strip(),
+                "workspace_setup_cmd": str(shell_cfg.get("workspace_setup_cmd", "")).strip(),
+                "rviz_config_path": rviz_cfg_path,
+                "joint_names": joint_names,
+                "bridge_python_cmd": bridge_python_cmd,
+                "env_mode": str(rviz_cfg.get("env_mode", "system_ros_subprocess")),
+                "runtime_urdf_path": str(runtime_plan.get("runtime_urdf_path", urdf_path)).strip() or urdf_path,
+                "rsp_params_file": str(runtime_plan.get("rsp_params_file", "")).strip(),
+                "rsp_launch_mode": str(runtime_plan.get("rsp_launch_mode", rviz_cfg.get("rsp_launch_mode", "params_file"))),
+                "rsp_effective_cmd": str(runtime_plan.get("rsp_effective_cmd", "")).strip(),
+            },
+        }
+        report_path = self._write_rviz_diagnose_report(report_payload)
+
+        self.append_log(
+            "INFO",
+            "RVIZ_PRE",
+            f"preflight {'ok' if all_ok else 'failed'} (blocking={bool(blocking_failed)}) with {len(checks)} checks",
+        )
+        if report_path:
+            self.append_log("INFO", "RVIZ_PRE", f"diagnose report: {report_path}")
+        return {
+            "ok": all_ok,
+            "blocking_failed": bool(blocking_failed),
+            "checks": checks,
+            "joint_names": joint_names,
+            "detection": detection,
+            "effective_config": report_payload.get("effective_config", {}),
+            "bridge_python_cmd": bridge_python_cmd,
+            "block_policy": block_policy,
+            "report_path": report_path,
+            "runtime_plan": runtime_plan,
+        }
 
     def _resolve_rviz_joint_names(self, urdf_path: str) -> List[str]:
         configured = self.config.get("rviz", {}).get("joint_names", [])
@@ -616,6 +1274,16 @@ class AppController:
                 "rviz_config_path": str(rviz_cfg.get("rviz_config_path", "")).strip(),
                 "joint_names": [str(v).strip() for v in rviz_cfg.get("joint_names", []) if str(v).strip()],
                 "mode": str(rviz_cfg.get("mode", "custom")).strip() or "custom",
+                "env_mode": str(rviz_cfg.get("env_mode", "system_ros_subprocess")).strip() or "system_ros_subprocess",
+                "python_cmd": str(rviz_cfg.get("python_cmd", "auto")).strip() or "auto",
+                "auto_detect_ros": bool(rviz_cfg.get("auto_detect_ros", True)),
+                "preferred_distro": str(rviz_cfg.get("preferred_distro", "humble")).strip() or "humble",
+                "preflight_block_policy": str(rviz_cfg.get("preflight_block_policy", "critical_only")).strip()
+                or "critical_only",
+                "urdf_resource_mode": str(rviz_cfg.get("urdf_resource_mode", "auto_fallback")).strip() or "auto_fallback",
+                "rsp_launch_mode": str(rviz_cfg.get("rsp_launch_mode", "params_file")).strip() or "params_file",
+                "temp_runtime_dir": str(rviz_cfg.get("temp_runtime_dir", ".runtime/rviz")).strip() or ".runtime/rviz",
+                "preflight_rsp_probe_timeout_s": float(rviz_cfg.get("preflight_rsp_probe_timeout_s", 2.5)),
             },
             "model": {
                 "urdf_path": str(self.config.get("model", {}).get("urdf_path", "")),
@@ -673,6 +1341,8 @@ class AppController:
             "rviz_cmd_template": default_rviz_cmd,
             "rviz_config_path": str(generated_rviz_config_path),
             "joint_names": list(joint_names),
+            "rsp_launch_mode": "params_file",
+            "urdf_resource_mode": "auto_fallback",
         }
 
         applied_fields: List[str] = []
@@ -700,9 +1370,9 @@ class AppController:
         preflight_checks: List[Dict[str, object]] = []
         if bool(rviz_cfg.get("auto_run_preflight", True)):
             preflight = self.run_rviz_preflight()
-            preflight_ok = bool(preflight.get("ok", False))
+            preflight_ok = not bool(preflight.get("blocking_failed", False))
             preflight_checks = list(preflight.get("checks", []))
-            if not preflight_ok:
+            if bool(preflight.get("blocking_failed", False)):
                 self.append_log("WARN", "RVIZ", "rviz auto-config preflight has failures")
 
         return {
@@ -722,36 +1392,89 @@ class AppController:
         if not os.path.exists(urdf_path):
             raise FileNotFoundError(f"urdf not found: {urdf_path}")
 
-        rviz_cfg = self.config.setdefault("rviz", {})
+        rviz_cfg = self._merged_rviz_config()
         require_cfg = bool(rviz_cfg.get("require_config_file", True))
         cfg_path = str(rviz_cfg.get("rviz_config_path", "")).strip()
         if require_cfg and not cfg_path:
             raise RuntimeError("rviz_config_path is required when rviz.require_config_file=true")
 
         preflight = self.run_rviz_preflight()
-        if not bool(preflight.get("ok", False)):
+        if bool(preflight.get("blocking_failed", False)):
             lines = []
+            include_noncritical = str(preflight.get("block_policy", "critical_only")).strip().lower() == "all"
             for chk in preflight.get("checks", []):
                 if bool(chk.get("ok", False)):
                     continue
+                if (not include_noncritical) and (not bool(chk.get("critical", False))):
+                    continue
+                check_id = str(chk.get("check_id", "")).strip()
                 hint = str(chk.get("hint", "")).strip()
+                suggestion = str(chk.get("suggestion", "")).strip()
+                cmd = str(chk.get("command", "")).strip()
                 tail = f" | hint: {hint}" if hint else ""
-                lines.append(f"- {chk.get('name', 'check')}: {chk.get('detail', '')}{tail}")
+                if suggestion:
+                    tail += f" | suggestion: {suggestion}"
+                if cmd:
+                    tail += f" | cmd: {cmd}"
+                prefix = f"[{check_id}] " if check_id else ""
+                lines.append(f"- {prefix}{chk.get('name', 'check')}: {chk.get('detail', '')}{tail}")
             msg = "rviz preflight failed:\n" + "\n".join(lines)
             self.append_log("ERROR", "RVIZ", msg)
             raise RuntimeError(msg)
+        if not bool(preflight.get("ok", False)):
+            warn_lines: List[str] = []
+            for chk in preflight.get("checks", []):
+                if bool(chk.get("ok", False)):
+                    continue
+                warn_lines.append(f"{chk.get('name', 'check')}: {chk.get('detail', '')}")
+            if warn_lines:
+                self.append_log("WARN", "RVIZ", "preflight warnings: " + " | ".join(warn_lines))
 
         joint_names = list(preflight.get("joint_names", []))
-        rviz_cfg["joint_names"] = list(joint_names)
+        runtime_cfg = dict(rviz_cfg)
+        runtime_cfg["joint_names"] = list(joint_names)
+        runtime_plan = preflight.get("runtime_plan", {}) if isinstance(preflight.get("runtime_plan"), dict) else {}
+        effective_cfg = preflight.get("effective_config", {})
+        if isinstance(effective_cfg, dict):
+            if str(effective_cfg.get("ros_setup_cmd", "")).strip():
+                runtime_cfg["ros_setup_cmd"] = str(effective_cfg.get("ros_setup_cmd", "")).strip()
+            if str(effective_cfg.get("workspace_setup_cmd", "")).strip():
+                runtime_cfg["workspace_setup_cmd"] = str(effective_cfg.get("workspace_setup_cmd", "")).strip()
+            if str(effective_cfg.get("rsp_launch_mode", "")).strip():
+                runtime_cfg["rsp_launch_mode"] = str(effective_cfg.get("rsp_launch_mode", "")).strip()
+        bridge_python_cmd = str(preflight.get("bridge_python_cmd", runtime_cfg.get("python_cmd", "python3"))).strip() or "python3"
+        runtime_urdf_path = str(runtime_plan.get("runtime_urdf_path", urdf_path)).strip() or urdf_path
+        rsp_params_file = str(runtime_plan.get("rsp_params_file", "")).strip()
+        rsp_launch_mode = str(runtime_plan.get("rsp_launch_mode", runtime_cfg.get("rsp_launch_mode", "params_file"))).strip()
 
-        self.rviz_runtime.start(rviz_cfg, urdf_path=urdf_path, joint_names=joint_names)
+        self.rviz_runtime.start(
+            runtime_cfg,
+            urdf_path=urdf_path,
+            joint_names=joint_names,
+            bridge_python_cmd=bridge_python_cmd,
+            rsp_params_file=rsp_params_file,
+            resolved_urdf_for_runtime=runtime_urdf_path,
+        )
         try:
             self.rviz_runtime.publish_joints(self.state.snapshot().joints_deg)
         except Exception:
             pass
+        if runtime_urdf_path != urdf_path:
+            self.append_log("WARN", "RVIZ", f"using runtime fallback urdf: {runtime_urdf_path}")
+        if rsp_params_file:
+            self.append_log("INFO", "RVIZ", f"rsp params file: {rsp_params_file}")
         self.state.add_alarm("rviz stack started")
         self.append_log("INFO", "RVIZ", "rviz stack started")
-        return {"urdf_path": urdf_path, "joint_names": joint_names}
+        return {
+            "urdf_path": urdf_path,
+            "runtime_urdf_path": runtime_urdf_path,
+            "joint_names": joint_names,
+            "bridge_python_cmd": bridge_python_cmd,
+            "rsp_params_file": rsp_params_file,
+            "rsp_launch_mode": rsp_launch_mode,
+            "detection": preflight.get("detection", {}),
+            "report_path": preflight.get("report_path", ""),
+        }
 
     def stop_rviz_stack(self) -> None:
         self.rviz_runtime.stop()
@@ -760,6 +1483,8 @@ class AppController:
 
     def get_rviz_status(self) -> Dict[str, object]:
         status = self.rviz_runtime.get_status()
+        detection = dict(self._rviz_last_env_detection)
+        rviz_cfg = self._merged_rviz_config()
         return {
             "bridge_running": status.bridge_running,
             "rsp_running": status.rsp_running,
@@ -771,6 +1496,15 @@ class AppController:
             "last_exit_codes": dict(status.last_exit_codes),
             "last_commands": dict(status.last_commands),
             "last_log_tail": dict(status.last_log_tail),
+            "env_mode": str(rviz_cfg.get("env_mode", "system_ros_subprocess")),
+            "detected_distro": str(detection.get("detected_distro", "")),
+            "bridge_python_cmd": str(
+                detection.get("bridge_python_cmd", status.last_commands.get("bridge_python_cmd", ""))
+            ).strip(),
+            "selected_ros_setup_cmd": str(detection.get("selected_ros_setup_cmd", "")).strip(),
+            "session_overrides": dict(self._rviz_session_overrides),
+            "env_can_launch": bool(detection.get("can_launch", False)),
+            "env_detection": detection,
         }
 
     def connect_serial(self, port: Optional[str] = None) -> None:
@@ -1045,6 +1779,12 @@ class AppController:
     def get_record_points(self):
         return self.recorder.points()
 
+    def get_record_point_count(self) -> int:
+        return self.recorder.point_count()
+
+    def get_record_points_slice(self, start: int, end: int):
+        return self.recorder.points_slice(start, end)
+
     def get_current_joints(self, force_query: bool = False) -> List[float]:
         snap = self.state.snapshot()
         if force_query and snap.connected:
@@ -1137,8 +1877,8 @@ class AppController:
     def save_program_yaml(self, path: str) -> None:
         self.program_runner.save_yaml(path)
 
-    def start_program(self) -> None:
-        self.program_runner.start()
+    def start_program(self, start_step_index: int = 0) -> None:
+        self.program_runner.start(start_step_index=start_step_index)
 
     def stop_program(self) -> None:
         self.program_runner.stop()
@@ -1148,6 +1888,9 @@ class AppController:
 
     def resume_program(self) -> None:
         self.program_runner.resume()
+
+    def get_program_status(self) -> Dict[str, object]:
+        return self.program_runner.get_status()
 
     def _program_start_zerog(self, step: Dict) -> None:
         self.start_zero_gravity()

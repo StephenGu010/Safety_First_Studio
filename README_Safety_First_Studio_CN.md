@@ -94,18 +94,26 @@ python -m teacher_console.core.ros2_joint_state_bridge --help
 
 ---
 
-## 6. RViz 手动配置与存档（新版流程）
+## 6. RViz 推荐流程（自动 + 诊断 + 会话修复）
 
-在软件 `RViz` 页签：
+在软件 `RViz` 页签，建议按这个顺序：
 
-1. 填写 `ROS setup`、`Workspace setup`（可空）
-2. 填写 `RSP command`、`RViz command`
-3. 必须填写 `RViz config path`（`.rviz`）
-4. 可选填写 `Joint names`（逗号分隔）
+1. 顶部先 `Select URDF`
+2. 点击 `Auto Configure from URDF`
+3. 点击 `Diagnose ROS Env`
+4. 若诊断失败，点击 `Apply Suggestions (Session)`（仅会话生效，不写配置）
 5. 点击 `Preflight Check`
-6. 处理所有 FAIL 后再 `Start RViz Stack`
-7. 配置稳定后 `Save Profile As...`
-8. 下次用 `Load Profile...` 直接加载
+6. 若仅剩 Warning（非阻断）可继续 `Start RViz Stack`
+7. 若要持久化当前设置，再点击 `Save Config`
+8. 配置稳定后 `Save Profile As...`，下次可 `Load Profile...`
+
+说明：
+
+1. 当前策略是 `critical_only`，只阻断关键错误。
+2. `Frame map` / `.rviz` 缺 `RobotModel` 默认只告警，不阻断启动。
+3. 诊断报告会写入 `logs/rviz_diagnose_*.json`。
+4. Preflight 已增加 `rsp.launch_probe` 真启动探针，避免“预检通过但 RSP 启动即崩”。
+5. URDF `package://` 资源在 ROS2 不可解析时，会自动回退为会话临时 `file://` URDF 用于 RViz 显示。
 
 ---
 
@@ -129,6 +137,7 @@ python -m teacher_console.core.ros2_joint_state_bridge --help
 
 - UI：Terminal / RViz / Dashboard Event Log
 - 文件：`release/Safety_First/logs/`
+- 诊断报告：`release/Safety_First/logs/rviz_diagnose_*.json`
 
 日志文件名形如：
 
@@ -181,4 +190,35 @@ python3 -m teacher_console.main --config config/robot_profile.yaml
 
 1. `AUTO`：导入 URDF 后点击 `Auto Configure from URDF` 一键生成可运行配置。
 2. `CUSTOM`：手工编辑参数，点击 `Save Config` 保存。
+
+---
+
+## 12. 启动窗口与模块完整性检查（本次修订）
+
+1. 启动窗口默认是 `maximized`（最大化），保留右上角关闭/最大化按钮。
+2. 如需无边框全屏，再手动点击应用内 `Fullscreen` 按钮。
+3. 遇到 `ModuleNotFoundError: teacher_console.core.rviz_profile_builder` 时，先执行：
+
+```bash
+python -c "import teacher_console.core.rviz_profile_builder as m; print(m.__file__)"
+```
+
+如果命令失败，说明部署目录缺失该文件，请重新同步 `teacher_console/core/rviz_profile_builder.py`。
+
+---
+
+## 13. Program 页新交互（本次修订）
+
+1. 播放起点规则：
+   - 停止状态：从“当前选中/高亮行”开始播放。
+   - 暂停状态：点击 `Play` 是继续播放，不会重启。
+2. 执行高亮：
+   - Program 执行到哪一行，表格就高亮到哪一行。
+   - `Stop` 后会自动把高亮复位到第 1 行。
+3. 关键帧拖拽重排：
+   - 直接在 Program 表里拖拽整行即可调整顺序。
+   - 调整后会按新顺序播放。
+4. Console 日志滚动：
+   - `Clear Log` 旁新增 `Stop`，只停止自动滚动，不丢日志。
+   - 再次点击（显示 `Resume`）可恢复自动滚动。
 

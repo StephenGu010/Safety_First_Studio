@@ -216,19 +216,30 @@ QPlainTextEdit#scriptEditor {
     border-radius: 12px;
     border: 1px solid #cfd9e8;
     background: #fbfcff;
-    font-family: "SF Mono", "JetBrains Mono", "Consolas", "Noto Sans Mono CJK SC";
-    font-size: 12px;
+    color: #1f2a37;
 }
 
-QPlainTextEdit#terminalOutput,
-QPlainTextEdit#rvizLog {
+QPlainTextEdit#terminalOutput {
     border-radius: 12px;
     border: 1px solid #c6d3e5;
     background: #0f172a;
     color: #d6e4ff;
     selection-background-color: #334155;
-    font-family: "SF Mono", "JetBrains Mono", "Consolas", "Noto Sans Mono CJK SC";
-    font-size: 12px;
+}
+
+QPlainTextEdit#rvizLog {
+    border-radius: 12px;
+    border: 1px solid #cfd9e8;
+    background: #fbfcff;
+    color: #1f2a37;
+    selection-background-color: #dbe9ff;
+}
+
+QPlainTextEdit#rvizCmdEditor {
+    border-radius: 10px;
+    border: 1px solid #d4dde9;
+    background: #ffffff;
+    color: #1f2a37;
 }
 
 QLabel#terminalStatus {
@@ -240,13 +251,13 @@ QLabel#terminalStatus {
     min-height: 24px;
 }
 
-QLabel#rvizErrorSummary {
+QPlainTextEdit#rvizErrorSummaryView {
     background: #fff5f5;
     border: 1px solid #f0c9c9;
     border-radius: 10px;
     color: #7a1f1f;
     padding: 6px 10px;
-    min-height: 24px;
+    min-height: 90px;
 }
 
 QScrollArea {

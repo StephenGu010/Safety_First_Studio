@@ -73,7 +73,7 @@ class TerminalWidget(QWidget):
         splitter = QSplitter(Qt.Vertical, self)
         self.script_editor = QPlainTextEdit()
         self.script_editor.setObjectName("scriptEditor")
-        self.script_editor.setPlaceholderText("Write your .py script here...")
+        self.script_editor.setPlaceholderText("Start Python script here...")
         self.script_editor.document().setMaximumBlockCount(20000)
 
         self.output_view = QPlainTextEdit()
