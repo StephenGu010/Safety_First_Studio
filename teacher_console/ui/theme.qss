@@ -235,7 +235,8 @@ QPlainTextEdit#rvizLog {
     selection-background-color: #dbe9ff;
 }
 
-QPlainTextEdit#rvizCmdEditor {
+QPlainTextEdit#rvizCmdEditor,
+QLineEdit#rvizCmdEditor {
     border-radius: 10px;
     border: 1px solid #d4dde9;
     background: #ffffff;
@@ -252,12 +253,24 @@ QLabel#terminalStatus {
 }
 
 QPlainTextEdit#rvizErrorSummaryView {
-    background: #fff5f5;
-    border: 1px solid #f0c9c9;
+    background: #f7f8fa;
+    border: 1px solid #d4dde9;
     border-radius: 10px;
-    color: #7a1f1f;
+    color: #334155;
     padding: 6px 10px;
     min-height: 90px;
+}
+
+QPlainTextEdit#rvizErrorSummaryView[summarySeverity="warning"] {
+    background: #fff9ed;
+    border: 1px solid #f1ddae;
+    color: #7a5b11;
+}
+
+QPlainTextEdit#rvizErrorSummaryView[summarySeverity="error"] {
+    background: #fff1f1;
+    border: 1px solid #f0c8c8;
+    color: #8b1f1f;
 }
 
 QScrollArea {

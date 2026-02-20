@@ -25,6 +25,14 @@ model:
   - 0
   - 0
   - 0
+  calibration_reference_pose_deg:
+  - 0
+  - -74
+  - 92
+  - 0
+  - 0
+  - 0
+  calibration_tolerance_deg: 2.0
 control:
   k_tau2i:
   - 0.0
@@ -83,7 +91,7 @@ rviz:
   ros_setup_cmd: source /opt/ros/humble/setup.bash
   workspace_setup_cmd: ''
   joint_topic: /joint_states
-  frame_id: base_link
+  frame_id: Base
   publish_hz: 30.0
   rviz_config_path: ''
   rsp_cmd_template: ros2 run robot_state_publisher robot_state_publisher --ros-args
@@ -96,7 +104,7 @@ rviz:
   mode: custom
   auto_profile_name: auto_generated.rviz
   auto_backup_prefix: backup_before_auto
-  auto_fixed_frame: base_link
+  auto_fixed_frame: Base
   auto_run_preflight: true
   env_mode: system_ros_subprocess
   python_cmd: auto
@@ -107,6 +115,23 @@ rviz:
   rsp_launch_mode: params_file
   temp_runtime_dir: .runtime/rviz
   preflight_rsp_probe_timeout_s: 2.5
+  ui_rsp_cmd_height: 36
+  ui_rviz_cmd_height: 36
+  ui_async_tasks: true
+  default_urdf_profile: URDFDummy4
+  stack_mode: auto
+  ui_cmd_single_line: true
+  use_internal_rsp: auto
+  use_internal_rviz: true
+  moveit_cmd_template: ''
+  moveit_action_name: /follow_joint_trajectory
+  moveit_require_enabled: true
+  moveit_preempt_conflicts: false
+  perf:
+    publish_hz_when_rviz: 15
+    poll_hz_when_rviz: 20
+    ui_status_refresh_ms: 1000
+    log_lines_per_sec: 30
   session_overrides: {}
 logging:
   enable: true
@@ -115,3 +140,4 @@ logging:
   max_files: 10
 ui:
   startup_window: maximized
+  dev_allow_legacy_rviz_build: false

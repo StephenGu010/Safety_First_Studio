@@ -105,6 +105,50 @@ def _iter_package_uris(root: ET.Element) -> Set[str]:
     return uris
 
 
+def _resolve_file_uri_path(raw_uri: str, src_urdf: Path) -> Optional[Path]:
+    raw = str(raw_uri).strip()
+    if not raw.lower().startswith("file://"):
+        return None
+    body = raw[7:].strip()
+    if not body:
+        return None
+
+    candidates: List[Path] = []
+    normalized = body.replace("\\", "/")
+    if body.startswith("/"):
+        candidates.append(Path(body))
+    if normalized:
+        candidates.append(Path(normalized))
+
+    lower_norm = normalized.lower()
+    mesh_idx = lower_norm.rfind("/meshes/")
+    if mesh_idx >= 0:
+        rel = normalized[mesh_idx + 1 :]
+        candidates.append(src_urdf.parent / rel)
+        if src_urdf.parent.parent != src_urdf.parent:
+            candidates.append(src_urdf.parent.parent / rel)
+
+    filename = Path(normalized).name
+    if filename:
+        candidates.append(src_urdf.parent / "meshes" / filename)
+        if src_urdf.parent.parent != src_urdf.parent:
+            candidates.append(src_urdf.parent.parent / "meshes" / filename)
+
+    seen: Set[str] = set()
+    for cand in candidates:
+        key = str(cand)
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            resolved = cand.expanduser().resolve()
+        except Exception:
+            continue
+        if resolved.exists():
+            return resolved
+    return None
+
+
 def prepare_urdf_for_rviz_runtime(
     urdf_path: str,
     setup_prefix: str,
@@ -118,7 +162,7 @@ def prepare_urdf_for_rviz_runtime(
 
     parsed = ET.parse(str(src))
     xml_root = parsed.getroot()
-    uris = sorted(_iter_package_uris(xml_root))
+    package_uris = sorted(_iter_package_uris(xml_root))
     mode_norm = str(mode).strip().lower() or "auto_fallback"
 
     result = URDFResourcePrepareResult(
@@ -126,11 +170,26 @@ def prepare_urdf_for_rviz_runtime(
         runtime_urdf_path=str(src),
         used_fallback=False,
     )
-    if not uris:
-        result.diagnostics.append("no package:// uri found")
+    file_rewrite_jobs: List[Tuple[ET.Element, str, str, str]] = []
+    missing_file_uris: List[str] = []
+    for elem in xml_root.iter():
+        for key, value in list(elem.attrib.items()):
+            raw = str(value).strip()
+            if not raw.lower().startswith("file://"):
+                continue
+            resolved = _resolve_file_uri_path(raw, src)
+            if resolved is None:
+                missing_file_uris.append(raw)
+                continue
+            normalized_uri = resolved.as_uri()
+            if normalized_uri != raw:
+                file_rewrite_jobs.append((elem, key, raw, normalized_uri))
+
+    if not package_uris and not file_rewrite_jobs and not missing_file_uris:
+        result.diagnostics.append("no package:// uri or cross-platform file:// rewrite needed")
         return result
 
-    package_names = sorted({str(_PKG_URI_RE.match(u).group(1)).strip() for u in uris if _PKG_URI_RE.match(u)})
+    package_names = sorted({str(_PKG_URI_RE.match(u).group(1)).strip() for u in package_uris if _PKG_URI_RE.match(u)})
 
     pkg_roots: Dict[str, str] = {}
     pkg_from_ros: Dict[str, bool] = {}
@@ -154,17 +213,20 @@ def prepare_urdf_for_rviz_runtime(
     if mode_norm not in ("auto_fallback", "strict"):
         mode_norm = "auto_fallback"
 
-    if mode_norm == "strict" and unresolved_by_ros:
+    if mode_norm == "strict" and (unresolved_by_ros or bool(missing_file_uris)):
         result.package_roots = dict(pkg_roots)
         result.package_from_ros = dict(pkg_from_ros)
-        result.missing_uris = list(uris)
-        result.diagnostics.append("strict mode: package not resolvable from ros2 workspace")
+        result.missing_uris = list(package_uris) + list(missing_file_uris)
+        if unresolved_by_ros:
+            result.diagnostics.append("strict mode: package not resolvable from ros2 workspace")
+        if missing_file_uris:
+            result.diagnostics.append("strict mode: unresolved file:// mesh path found")
         return result
 
-    rewrite_required = mode_norm == "auto_fallback" and unresolved_by_ros
+    rewrite_required = (mode_norm == "auto_fallback" and unresolved_by_ros) or bool(file_rewrite_jobs)
     rewritten: List[str] = []
-    missing: List[str] = []
-    if rewrite_required:
+    missing_pkg: List[str] = []
+    if mode_norm == "auto_fallback" and unresolved_by_ros:
         for elem in xml_root.iter():
             for key, value in list(elem.attrib.items()):
                 raw = str(value).strip()
@@ -175,15 +237,21 @@ def prepare_urdf_for_rviz_runtime(
                 rel = str(m.group(2)).strip()
                 pkg_root = pkg_roots.get(pkg, "")
                 if not pkg_root:
-                    missing.append(raw)
+                    missing_pkg.append(raw)
                     continue
                 abs_file = (Path(pkg_root) / rel).resolve()
                 if not abs_file.exists():
-                    missing.append(raw)
+                    missing_pkg.append(raw)
                     continue
                 elem.attrib[key] = abs_file.as_uri()
                 rewritten.append(raw)
 
+    for elem, key, raw, normalized_uri in file_rewrite_jobs:
+        elem.attrib[key] = normalized_uri
+        rewritten.append(raw)
+
+    missing = list(missing_pkg) + list(missing_file_uris)
+    if rewrite_required:
         runtime_root = Path(runtime_dir).expanduser().resolve()
         runtime_root.mkdir(parents=True, exist_ok=True)
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -198,8 +266,10 @@ def prepare_urdf_for_rviz_runtime(
     result.missing_uris = missing
     if rewrite_required:
         result.diagnostics.append(
-            f"fallback used: rewritten {len(rewritten)} package uri(s), missing {len(missing)}"
+            f"fallback used: rewritten {len(rewritten)} uri(s), missing {len(missing)}"
         )
+    elif missing:
+        result.diagnostics.append(f"using original urdf with unresolved uri count={len(missing)}")
     else:
         result.diagnostics.append("using original urdf (all package resources resolved via ros2)")
     return result

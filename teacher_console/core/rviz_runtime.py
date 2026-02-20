@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 from dataclasses import dataclass, field
 import json
@@ -8,10 +8,12 @@ import re
 import shlex
 import subprocess
 import threading
+import time
 from typing import Callable, Dict, List, Optional
 
 
 OutputCallback = Callable[[str], None]
+TrajEventCallback = Callable[[Dict[str, object]], None]
 
 
 @dataclass
@@ -19,6 +21,8 @@ class RvizRuntimeStatus:
     bridge_running: bool = False
     rsp_running: bool = False
     rviz_running: bool = False
+    traj_bridge_running: bool = False
+    moveit_running: bool = False
     last_error: str = ""
     last_error_source: str = ""
     joint_names: List[str] = field(default_factory=list)
@@ -32,17 +36,30 @@ class RvizRuntime:
     def __init__(self, on_output: Optional[OutputCallback] = None) -> None:
         self._lock = threading.RLock()
         self._on_output: Optional[OutputCallback] = on_output
+        self._on_traj_event: Optional[TrajEventCallback] = None
         self._status = RvizRuntimeStatus()
         self._procs: Dict[str, subprocess.Popen] = {}
         self._reader_threads: Dict[str, threading.Thread] = {}
-        self._tail_buffers: Dict[str, List[str]] = {"bridge": [], "rsp": [], "rviz": []}
+        self._tail_buffers: Dict[str, List[str]] = {
+            "bridge": [],
+            "rsp": [],
+            "rviz": [],
+            "traj_bridge": [],
+            "moveit": [],
+        }
         self._tail_limit = 80
         self._shell_cmd = "/bin/bash" if os.name != "nt" else "bash"
         self._project_root = Path(__file__).resolve().parents[2]
+        self._log_lines_per_sec = 30
+        self._log_limiter: Dict[str, tuple[int, int]] = {}
 
     def set_output_callback(self, callback: Optional[OutputCallback]) -> None:
         with self._lock:
             self._on_output = callback
+
+    def set_traj_event_callback(self, callback: Optional[TrajEventCallback]) -> None:
+        with self._lock:
+            self._on_traj_event = callback
 
     def _emit(self, line: str) -> None:
         cb = None
@@ -51,6 +68,16 @@ class RvizRuntime:
         if cb:
             try:
                 cb(line)
+            except Exception:
+                pass
+
+    def _emit_traj_event(self, payload: Dict[str, object]) -> None:
+        cb = None
+        with self._lock:
+            cb = self._on_traj_event
+        if cb:
+            try:
+                cb(payload)
             except Exception:
                 pass
 
@@ -74,6 +101,8 @@ class RvizRuntime:
                 bridge_running=self._is_running_locked("bridge"),
                 rsp_running=self._is_running_locked("rsp"),
                 rviz_running=self._is_running_locked("rviz"),
+                traj_bridge_running=self._is_running_locked("traj_bridge"),
+                moveit_running=self._is_running_locked("moveit"),
                 last_error=self._status.last_error,
                 last_error_source=self._status.last_error_source,
                 joint_names=list(self._status.joint_names),
@@ -109,6 +138,28 @@ class RvizRuntime:
             raise RuntimeError(f"template has unresolved placeholders: {', '.join(uniq)}")
         return text.format(**vars_map)
 
+    @staticmethod
+    def _is_priority_line(line: str) -> bool:
+        low = str(line).lower()
+        return ("error" in low) or ("warn" in low) or ("fail" in low) or ("traceback" in low)
+
+    def _allow_log(self, name: str, line: str) -> bool:
+        if self._is_priority_line(line):
+            return True
+        limit = int(self._log_lines_per_sec)
+        if limit <= 0:
+            return True
+        sec = int(time.monotonic())
+        with self._lock:
+            last_sec, count = self._log_limiter.get(name, (sec, 0))
+            if sec != last_sec:
+                self._log_limiter[name] = (sec, 1)
+                return True
+            if count < limit:
+                self._log_limiter[name] = (last_sec, count + 1)
+                return True
+        return False
+
     def _spawn(
         self,
         name: str,
@@ -139,7 +190,18 @@ class RvizRuntime:
                 if not line:
                     continue
                 self._push_tail(name, line)
-                self._emit(f"[RVIZ][{name}] {line}")
+                if name == "traj_bridge":
+                    try:
+                        payload = json.loads(line)
+                        if isinstance(payload, dict) and str(payload.get("sfs_event", "")).strip():
+                            self._emit_traj_event(payload)
+                            if self._allow_log(name, f"event:{payload.get('sfs_event', '')}"):
+                                self._emit(f"[RVIZ][{name}] event={payload.get('sfs_event', '')} id={payload.get('goal_id', '-')}")
+                            continue
+                    except Exception:
+                        pass
+                if self._allow_log(name, line):
+                    self._emit(f"[RVIZ][{name}] {line}")
             code = proc.poll()
             if code is None:
                 return
@@ -169,11 +231,22 @@ class RvizRuntime:
         bridge_python_cmd: str = "",
         rsp_params_file: str = "",
         resolved_urdf_for_runtime: str = "",
+        stack_mode: str = "rviz",
+        moveit_cmd: str = "",
+        traj_bridge_cmd: str = "",
+        start_moveit: bool = False,
+        start_internal_rviz: bool = True,
+        start_internal_rsp: bool = True,
     ) -> None:
         self.stop()
-        resolved_urdf = str(
-            Path(resolved_urdf_for_runtime or urdf_path).expanduser().resolve()
-        )
+        with self._lock:
+            perf_cfg = cfg.get("perf", {})
+            if not isinstance(perf_cfg, dict):
+                perf_cfg = {}
+            self._log_lines_per_sec = int(float(perf_cfg.get("log_lines_per_sec", cfg.get("log_lines_per_sec", 30))))
+            self._log_limiter.clear()
+
+        resolved_urdf = str(Path(resolved_urdf_for_runtime or urdf_path).expanduser().resolve())
         rviz_cfg = str(cfg.get("rviz_config_path", "")).strip()
         if rviz_cfg:
             rviz_cfg = str(Path(rviz_cfg).expanduser().resolve())
@@ -213,13 +286,22 @@ class RvizRuntime:
             rsp_cmd = self._format_template(rsp_tpl, vars_map)
 
         rviz_tpl = str(cfg.get("rviz_cmd_template", "")).strip()
-        if not rviz_tpl:
-            raise RuntimeError("rviz.rviz_cmd_template is empty")
-        rviz_cmd = self._format_template(rviz_tpl, vars_map)
+        rviz_cmd = self._format_template(rviz_tpl, vars_map) if rviz_tpl else ""
 
         self._spawn("bridge", bridge_cmd, setup_prefix, with_stdin=True)
-        self._spawn("rsp", rsp_cmd, setup_prefix, with_stdin=False)
-        self._spawn("rviz", rviz_cmd, setup_prefix, with_stdin=False)
+        if str(traj_bridge_cmd).strip():
+            self._spawn("traj_bridge", str(traj_bridge_cmd).strip(), setup_prefix, with_stdin=True)
+        if start_internal_rsp:
+            self._spawn("rsp", rsp_cmd, setup_prefix, with_stdin=False)
+        if start_internal_rviz:
+            if not rviz_cmd:
+                raise RuntimeError("rviz.rviz_cmd_template is empty while internal rviz is enabled")
+            self._spawn("rviz", rviz_cmd, setup_prefix, with_stdin=False)
+        if start_moveit:
+            if not str(moveit_cmd).strip():
+                raise RuntimeError("moveit command is empty")
+            self._spawn("moveit", str(moveit_cmd).strip(), setup_prefix, with_stdin=False)
+
         with self._lock:
             self._status.last_error = ""
             self._status.last_error_source = ""
@@ -231,10 +313,15 @@ class RvizRuntime:
             self._status.last_commands["urdf_runtime"] = resolved_urdf
             self._status.last_commands["rsp_params_file"] = rsp_params
             self._status.last_commands["rsp_launch_mode"] = rsp_mode
+            self._status.last_commands["stack_mode"] = str(stack_mode)
+            self._status.last_commands["moveit_cmd"] = str(moveit_cmd).strip()
+            self._status.last_commands["traj_bridge_cmd"] = str(traj_bridge_cmd).strip()
+
         self._emit(f"[RVIZ] bridge python: {bridge_python}")
         if rsp_params:
             self._emit(f"[RVIZ] rsp params: {rsp_params}")
         self._emit(f"[RVIZ] urdf runtime: {resolved_urdf}")
+        self._emit(f"[RVIZ] stack mode: {stack_mode}")
         self._emit("[RVIZ] stack started")
 
     def publish_joints(self, joints_deg: List[float]) -> None:
@@ -250,12 +337,25 @@ class RvizRuntime:
         except Exception as exc:
             self._set_error(f"publish joints failed: {exc}", source="bridge")
 
+    def send_traj_ack(self, payload: Dict[str, object]) -> bool:
+        with self._lock:
+            proc = self._procs.get("traj_bridge")
+        if not proc or proc.poll() is not None or not proc.stdin:
+            return False
+        try:
+            proc.stdin.write(json.dumps(payload, ensure_ascii=False) + "\n")
+            proc.stdin.flush()
+            return True
+        except Exception as exc:
+            self._set_error(f"send traj ack failed: {exc}", source="traj_bridge")
+            return False
+
     def _stop_one(self, name: str) -> None:
         with self._lock:
             proc = self._procs.pop(name, None)
         if not proc:
             return
-        if name == "bridge" and proc.stdin:
+        if name in ("bridge", "traj_bridge") and proc.stdin:
             try:
                 proc.stdin.close()
             except Exception:
@@ -263,7 +363,7 @@ class RvizRuntime:
         if proc.poll() is None:
             try:
                 proc.terminate()
-                proc.wait(timeout=1.5)
+                proc.wait(timeout=1.8)
             except Exception:
                 try:
                     proc.kill()
@@ -271,6 +371,6 @@ class RvizRuntime:
                     pass
 
     def stop(self) -> None:
-        for name in ("rviz", "rsp", "bridge"):
+        for name in ("moveit", "rviz", "rsp", "traj_bridge", "bridge"):
             self._stop_one(name)
         self._emit("[RVIZ] stack stopped")

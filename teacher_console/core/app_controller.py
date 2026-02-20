@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
@@ -7,6 +7,7 @@ import os
 import re
 import shlex
 import subprocess
+import threading
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -76,6 +77,19 @@ def _vec6(values: Iterable[float], default: float = 0.0) -> List[float]:
     if len(vals) != 6:
         return [float(default)] * 6
     return [float(v) for v in vals]
+
+
+def _vec6_strict(values: Iterable[float], field_name: str) -> List[float]:
+    vals = list(values)
+    if len(vals) != 6:
+        raise ValueError(f"{field_name} must contain 6 values, got {len(vals)}")
+    out: List[float] = []
+    for idx, raw in enumerate(vals):
+        try:
+            out.append(float(raw))
+        except Exception as exc:
+            raise ValueError(f"{field_name}[{idx}] is not a number: {raw!r}") from exc
+    return out
 
 
 @dataclass
@@ -160,11 +174,23 @@ class AppController:
         self.ros_env_detector = RosEnvDetector()
         self._rviz_session_overrides: Dict[str, object] = {}
         self._rviz_last_env_detection: Dict[str, object] = {}
+        self._rviz_runtime_active = False
+        self._rviz_perf_backup = {
+            "poll_hz": float(self.config["runtime"].get("poll_hz", 50.0)),
+            "poll_hz_mode5": float(self.config["runtime"].get("poll_hz_mode5", 30.0)),
+            "publish_hz": float(self.config["rviz"].get("publish_hz", 30.0)),
+        }
+        self._control_owner = ""
+        self._control_lock = threading.RLock()
+        self._traj_cancel_evt = threading.Event()
+        self._traj_exec_thread: Optional[threading.Thread] = None
+        self._traj_current_goal_id = ""
         self._terminal_output_callback: Optional[Callable[[str], None]] = None
         self._rviz_output_callback: Optional[Callable[[str], None]] = None
         self.terminal_runtime.set_output_callback(self._on_terminal_runtime_output)
         self.terminal_runtime.set_raw_output_callback(self._on_terminal_runtime_raw_output)
         self.rviz_runtime.set_output_callback(self._on_rviz_runtime_output)
+        self.rviz_runtime.set_traj_event_callback(self._on_rviz_traj_event)
         self._load_default_program_if_exists()
 
     @staticmethod
@@ -193,6 +219,8 @@ class AppController:
         cfg["model"].setdefault("joint_map", [0, 1, 2, 3, 4, 5])
         cfg["model"].setdefault("joint_sign", [1, 1, 1, 1, 1, 1])
         cfg["model"].setdefault("joint_offset_deg", [0, 0, 0, 0, 0, 0])
+        cfg["model"].setdefault("calibration_reference_pose_deg", [0, -74, 92, 0, 0, 0])
+        cfg["model"].setdefault("calibration_tolerance_deg", 2.0)
 
         cfg.setdefault("control", {})
         cfg["control"].setdefault("k_tau2i", [0.0, 0.35, 0.3, 0.1, 0.1, 0.1])
@@ -259,6 +287,23 @@ class AppController:
         cfg["rviz"].setdefault("temp_runtime_dir", ".runtime/rviz")
         cfg["rviz"].setdefault("preflight_rsp_probe_timeout_s", 2.5)
         cfg["rviz"].setdefault("session_overrides", {})
+        cfg["rviz"].setdefault("ui_rsp_cmd_height", 36)
+        cfg["rviz"].setdefault("ui_rviz_cmd_height", 36)
+        cfg["rviz"].setdefault("ui_async_tasks", True)
+        cfg["rviz"].setdefault("default_urdf_profile", "URDFDummy4")
+        cfg["rviz"].setdefault("stack_mode", "auto")
+        cfg["rviz"].setdefault("ui_cmd_single_line", True)
+        cfg["rviz"].setdefault("use_internal_rsp", "auto")
+        cfg["rviz"].setdefault("use_internal_rviz", True)
+        cfg["rviz"].setdefault("moveit_cmd_template", "")
+        cfg["rviz"].setdefault("moveit_action_name", "/follow_joint_trajectory")
+        cfg["rviz"].setdefault("moveit_require_enabled", True)
+        cfg["rviz"].setdefault("moveit_preempt_conflicts", False)
+        cfg["rviz"].setdefault("perf", {})
+        cfg["rviz"]["perf"].setdefault("publish_hz_when_rviz", 15)
+        cfg["rviz"]["perf"].setdefault("poll_hz_when_rviz", 20)
+        cfg["rviz"]["perf"].setdefault("ui_status_refresh_ms", 1000)
+        cfg["rviz"]["perf"].setdefault("log_lines_per_sec", 30)
 
         cfg.setdefault("logging", {})
         cfg["logging"].setdefault("enable", True)
@@ -268,6 +313,7 @@ class AppController:
 
         cfg.setdefault("ui", {})
         cfg["ui"].setdefault("startup_window", "maximized")
+        cfg["ui"].setdefault("dev_allow_legacy_rviz_build", False)
         return cfg
 
     def save_config(self) -> None:
@@ -490,6 +536,85 @@ class AppController:
     def get_rviz_effective_config(self) -> Dict[str, object]:
         return dict(self._merged_rviz_config())
 
+    def acquire_control(self, owner: str) -> bool:
+        name = str(owner).strip()
+        if not name:
+            return False
+        with self._control_lock:
+            if self._control_owner in ("", name):
+                self._control_owner = name
+                return True
+            if name == "moveit_execute" and bool(self.config.get("rviz", {}).get("moveit_preempt_conflicts", False)):
+                self.append_log("WARN", "CTRL", f"preempt control owner '{self._control_owner}' -> '{name}'")
+                self._control_owner = name
+                return True
+            return False
+
+    def release_control(self, owner: str) -> None:
+        name = str(owner).strip()
+        with self._control_lock:
+            if self._control_owner == name:
+                self._control_owner = ""
+
+    def get_control_owner(self) -> str:
+        with self._control_lock:
+            return str(self._control_owner)
+
+    def set_rviz_runtime_active(self, active: bool) -> None:
+        is_active = bool(active)
+        if self._rviz_runtime_active == is_active:
+            return
+        rviz_cfg = self.config.get("rviz", {})
+        perf_cfg = rviz_cfg.get("perf", {}) if isinstance(rviz_cfg.get("perf", {}), dict) else {}
+        if is_active:
+            self._rviz_perf_backup = {
+                "poll_hz": float(self.poller.base_hz),
+                "poll_hz_mode5": float(self.poller.mode5_hz),
+                "publish_hz": float(rviz_cfg.get("publish_hz", 30.0)),
+            }
+            poll_hz = float(perf_cfg.get("poll_hz_when_rviz", self.poller.base_hz))
+            publish_hz = float(perf_cfg.get("publish_hz_when_rviz", rviz_cfg.get("publish_hz", 30.0)))
+            self.poller.base_hz = max(1.0, poll_hz)
+            rviz_cfg["publish_hz"] = max(1.0, publish_hz)
+            self._rviz_runtime_active = True
+            self.append_log(
+                "INFO",
+                "RVIZ",
+                f"rviz runtime active: poll_hz={self.poller.base_hz:.1f}, publish_hz={float(rviz_cfg['publish_hz']):.1f}",
+            )
+        else:
+            self.poller.base_hz = float(self._rviz_perf_backup.get("poll_hz", self.poller.base_hz))
+            self.poller.mode5_hz = float(self._rviz_perf_backup.get("poll_hz_mode5", self.poller.mode5_hz))
+            rviz_cfg["publish_hz"] = float(self._rviz_perf_backup.get("publish_hz", rviz_cfg.get("publish_hz", 30.0)))
+            self._rviz_runtime_active = False
+            self.append_log(
+                "INFO",
+                "RVIZ",
+                f"rviz runtime inactive: poll_hz={self.poller.base_hz:.1f}, publish_hz={float(rviz_cfg['publish_hz']):.1f}",
+            )
+
+    @staticmethod
+    def _resolve_stack_mode(rviz_cfg: Dict[str, object]) -> str:
+        mode = str(rviz_cfg.get("stack_mode", "auto")).strip().lower() or "auto"
+        if mode in ("rviz", "moveit"):
+            return mode
+        moveit_cmd = str(rviz_cfg.get("moveit_cmd_template", "")).strip()
+        rviz_cmd = str(rviz_cfg.get("rviz_cmd_template", "")).strip()
+        sample = (moveit_cmd or rviz_cmd).lower()
+        tokens = ("moveit", "move_group", "demo.launch", "planning_execution")
+        return "moveit" if any(t in sample for t in tokens) else "rviz"
+
+    @staticmethod
+    def _coerce_auto_bool(value: object, auto_default: bool) -> bool:
+        if isinstance(value, bool):
+            return value
+        text = str(value).strip().lower()
+        if text in ("1", "true", "yes", "on"):
+            return True
+        if text in ("0", "false", "no", "off"):
+            return False
+        return bool(auto_default)
+
     def detect_ros_environment(self) -> Dict[str, object]:
         rviz_cfg = self._merged_rviz_config()
         timeout_s = float(rviz_cfg.get("preflight_timeout_s", 5.0))
@@ -616,6 +741,65 @@ class AppController:
             if name:
                 names.append(name)
         return names
+
+    @staticmethod
+    def _extract_link_names_from_urdf(urdf_path: str) -> List[str]:
+        path = Path(urdf_path).expanduser().resolve()
+        tree = ET.parse(str(path))
+        root = tree.getroot()
+        names: List[str] = []
+        for link in root.findall(".//link"):
+            name = str(link.attrib.get("name", "")).strip()
+            if name:
+                names.append(name)
+        return names
+
+    def get_urdf_root_link(self, urdf_path: str) -> str:
+        path = Path(urdf_path).expanduser().resolve()
+        if not path.exists():
+            return ""
+        try:
+            tree = ET.parse(str(path))
+            root = tree.getroot()
+        except Exception:
+            return ""
+
+        link_names: List[str] = []
+        for link in root.findall(".//link"):
+            name = str(link.attrib.get("name", "")).strip()
+            if name:
+                link_names.append(name)
+        if not link_names:
+            return ""
+
+        child_links: set[str] = set()
+        for joint in root.findall(".//joint"):
+            child = joint.find("child")
+            if child is None:
+                continue
+            child_name = str(child.attrib.get("link", "")).strip()
+            if child_name:
+                child_links.add(child_name)
+
+        for name in link_names:
+            if name not in child_links:
+                return name
+        return link_names[0]
+
+    @staticmethod
+    def _rewrite_rviz_fixed_frame(rviz_cfg_path: str, fixed_frame: str) -> bool:
+        path = Path(rviz_cfg_path).expanduser().resolve()
+        if not path.exists():
+            return False
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        if "Fixed Frame:" not in text:
+            return False
+        pattern = re.compile(r"(Fixed Frame:\s*)([^\n\r]+)")
+        updated = pattern.sub(rf"\1{fixed_frame}", text, count=1)
+        if updated == text:
+            return False
+        path.write_text(updated, encoding="utf-8")
+        return True
 
     def _rviz_runtime_root(self, rviz_cfg: Dict[str, object]) -> Path:
         project_root = Path(self.config_path).resolve().parent.parent
@@ -750,6 +934,66 @@ class AppController:
             "bridge_python_cmd": bridge_python_cmd,
         }
 
+    def build_moveit_runtime_plan(self) -> Dict[str, object]:
+        rviz_cfg = self._merged_rviz_config()
+        base_plan = self.build_rviz_runtime_plan()
+        runtime_cfg = dict(base_plan.get("runtime_cfg", {}))
+        stack_mode = self._resolve_stack_mode(runtime_cfg)
+
+        moveit_tpl = str(runtime_cfg.get("moveit_cmd_template", "")).strip()
+        if not moveit_tpl:
+            moveit_tpl = str(runtime_cfg.get("rviz_cmd_template", "")).strip()
+
+        runtime_urdf = str(base_plan.get("runtime_urdf_path", "")).strip()
+        rviz_cfg_path = str(runtime_cfg.get("rviz_config_path", "")).strip()
+        vars_map = {
+            "urdf_path": runtime_urdf,
+            "urdf_path_q": shlex.quote(runtime_urdf),
+            "rviz_config_path": rviz_cfg_path,
+            "rviz_config_path_q": shlex.quote(rviz_cfg_path) if rviz_cfg_path else "",
+        }
+
+        unresolved = [m for m in re.findall(r"\{([^{}]+)\}", moveit_tpl) if m not in vars_map]
+        if unresolved:
+            raise RuntimeError(f"moveit template unresolved placeholders: {', '.join(sorted(set(unresolved)))}")
+        moveit_cmd = moveit_tpl.format(**vars_map) if moveit_tpl else ""
+
+        action_name = str(runtime_cfg.get("moveit_action_name", "/follow_joint_trajectory")).strip() or "/follow_joint_trajectory"
+        joint_names = self._resolve_rviz_joint_names(str(base_plan.get("urdf_path", "")))
+        bridge_python = str(base_plan.get("bridge_python_cmd", runtime_cfg.get("python_cmd", "python3"))).strip() or "python3"
+        py_parts = shlex.split(bridge_python)
+        py_cmd = " ".join([shlex.quote(v) for v in py_parts]) if py_parts else "python3"
+        traj_bridge_cmd = (
+            f"{py_cmd} -m teacher_console.core.ros2_follow_traj_bridge "
+            f"--action-name {shlex.quote(action_name)} "
+            + " ".join([f"--joint-name {shlex.quote(n)}" for n in joint_names])
+        )
+
+        use_internal_rsp = self._coerce_auto_bool(runtime_cfg.get("use_internal_rsp", "auto"), auto_default=False)
+        use_internal_rviz = self._coerce_auto_bool(runtime_cfg.get("use_internal_rviz", True), auto_default=True)
+        if stack_mode == "rviz":
+            use_internal_rsp = True
+            use_internal_rviz = True
+
+        return {
+            "stack_mode": stack_mode,
+            "moveit_cmd": moveit_cmd,
+            "traj_bridge_cmd": traj_bridge_cmd,
+            "start_moveit": stack_mode == "moveit",
+            "start_internal_rsp": bool(use_internal_rsp),
+            "start_internal_rviz": bool(use_internal_rviz),
+            "action_name": action_name,
+            "base_plan": base_plan,
+        }
+
+    def start_moveit_stack(self) -> Dict[str, object]:
+        rviz_cfg = self.config.setdefault("rviz", {})
+        rviz_cfg["stack_mode"] = "moveit"
+        return self.start_rviz_stack()
+
+    def stop_moveit_stack(self) -> None:
+        self.stop_rviz_stack()
+
     def run_rviz_preflight(self) -> Dict[str, object]:
         rviz_cfg = self._merged_rviz_config()
         checks: List[Dict[str, object]] = []
@@ -763,6 +1007,10 @@ class AppController:
         selected_setup = str(detection.get("selected_ros_setup_cmd", "")).strip()
         bridge_python_cmd = str(detection.get("bridge_python_cmd", "")).strip() or "/usr/bin/python3"
         runtime_plan: Dict[str, object] = {}
+        requested_stack_mode = self._resolve_stack_mode(rviz_cfg)
+        internal_rviz_needed = self._coerce_auto_bool(rviz_cfg.get("use_internal_rviz", True), auto_default=True)
+        if requested_stack_mode == "rviz":
+            internal_rviz_needed = True
 
         def add_check(
             check_id: str,
@@ -812,6 +1060,26 @@ class AppController:
                 suggestion="Click 'Apply Suggestions (Session)' in RViz tab",
             )
 
+        add_check(
+            "stack.mode",
+            "RViz stack mode",
+            True,
+            requested_stack_mode,
+            severity="info",
+            critical=False,
+        )
+        if requested_stack_mode == "moveit":
+            moveit_cmd = str(rviz_cfg.get("moveit_cmd_template", "")).strip() or str(rviz_cfg.get("rviz_cmd_template", "")).strip()
+            add_check(
+                "moveit.command",
+                "MoveIt launch command",
+                bool(moveit_cmd),
+                moveit_cmd or "empty",
+                hint="Fill RViz/MoveIt command with ros2 launch <pkg> demo.launch.py",
+                severity="error",
+                critical=True,
+            )
+
         if not urdf_path:
             add_check(
                 "urdf.path",
@@ -850,7 +1118,7 @@ class AppController:
                     critical=True,
                 )
 
-        if require_cfg:
+        if require_cfg and internal_rviz_needed:
             if not rviz_cfg_path:
                 add_check(
                     "rviz.cfg.path",
@@ -951,6 +1219,31 @@ class AppController:
                     critical=True,
                 )
 
+        urdf_links: set[str] = set()
+        urdf_root_link = ""
+        if urdf_exists:
+            try:
+                urdf_links = set(self._extract_link_names_from_urdf(urdf_path))
+                urdf_root_link = self.get_urdf_root_link(urdf_path)
+                add_check(
+                    "urdf.root_link",
+                    "URDF root link",
+                    bool(urdf_root_link),
+                    urdf_root_link or "not detected",
+                    severity="info",
+                    critical=False,
+                )
+            except Exception as exc:
+                add_check(
+                    "urdf.root_link",
+                    "URDF root link",
+                    False,
+                    str(exc),
+                    hint="Check URDF link tree definition",
+                    severity="warning",
+                    critical=False,
+                )
+
         if rviz_cfg_path and os.path.exists(rviz_cfg_path):
             try:
                 cfg_text = Path(rviz_cfg_path).read_text(encoding="utf-8", errors="ignore")
@@ -972,7 +1265,7 @@ class AppController:
                             "RViz Fixed Frame",
                             False,
                             "Fixed Frame is map",
-                            hint="Change to base_link and save the .rviz file",
+                            hint=f"Change to {urdf_root_link or 'base_link'} and save the .rviz file",
                             severity="warning",
                             critical=False,
                         )
@@ -995,6 +1288,53 @@ class AppController:
                         severity="warning",
                         critical=False,
                     )
+
+                if fixed_frame and urdf_links:
+                    mode = str(rviz_cfg.get("mode", "custom")).strip().lower() or "custom"
+                    fixed_ok = fixed_frame in urdf_links
+                    if fixed_ok:
+                        add_check(
+                            "rviz.fixed_frame_in_urdf",
+                            "Fixed frame in URDF links",
+                            True,
+                            fixed_frame,
+                            severity="info",
+                            critical=False,
+                        )
+                    else:
+                        if mode == "auto" and urdf_root_link:
+                            rewritten = self._rewrite_rviz_fixed_frame(rviz_cfg_path, urdf_root_link)
+                            if rewritten:
+                                add_check(
+                                    "rviz.fixed_frame_in_urdf",
+                                    "Fixed frame in URDF links",
+                                    True,
+                                    f"auto corrected from '{fixed_frame}' to '{urdf_root_link}'",
+                                    severity="warning",
+                                    critical=False,
+                                    suggestion="Re-open RViz config and confirm fixed frame",
+                                )
+                            else:
+                                add_check(
+                                    "rviz.fixed_frame_in_urdf",
+                                    "Fixed frame in URDF links",
+                                    False,
+                                    f"'{fixed_frame}' not found in URDF links",
+                                    hint=f"Set fixed frame to {urdf_root_link}",
+                                    severity="error",
+                                    critical=True,
+                                )
+                        else:
+                            add_check(
+                                "rviz.fixed_frame_in_urdf",
+                                "Fixed frame in URDF links",
+                                False,
+                                f"'{fixed_frame}' not found in URDF links",
+                                hint=f"Set fixed frame to {urdf_root_link or 'URDF root link'}",
+                                severity="error",
+                                critical=True,
+                                suggestion="Use Auto Configure from URDF to sync fixed frame",
+                            )
             except Exception as exc:
                 add_check(
                     "rviz.cfg.parse",
@@ -1226,6 +1566,8 @@ class AppController:
                 "rsp_params_file": str(runtime_plan.get("rsp_params_file", "")).strip(),
                 "rsp_launch_mode": str(runtime_plan.get("rsp_launch_mode", rviz_cfg.get("rsp_launch_mode", "params_file"))),
                 "rsp_effective_cmd": str(runtime_plan.get("rsp_effective_cmd", "")).strip(),
+                "stack_mode": requested_stack_mode,
+                "moveit_cmd": str(rviz_cfg.get("moveit_cmd_template", "")).strip(),
             },
         }
         report_path = self._write_rviz_diagnose_report(report_payload)
@@ -1284,6 +1626,25 @@ class AppController:
                 "rsp_launch_mode": str(rviz_cfg.get("rsp_launch_mode", "params_file")).strip() or "params_file",
                 "temp_runtime_dir": str(rviz_cfg.get("temp_runtime_dir", ".runtime/rviz")).strip() or ".runtime/rviz",
                 "preflight_rsp_probe_timeout_s": float(rviz_cfg.get("preflight_rsp_probe_timeout_s", 2.5)),
+                "ui_rsp_cmd_height": int(float(rviz_cfg.get("ui_rsp_cmd_height", 36))),
+                "ui_rviz_cmd_height": int(float(rviz_cfg.get("ui_rviz_cmd_height", 36))),
+                "ui_async_tasks": bool(rviz_cfg.get("ui_async_tasks", True)),
+                "default_urdf_profile": str(rviz_cfg.get("default_urdf_profile", "URDFDummy4")).strip() or "URDFDummy4",
+                "stack_mode": str(rviz_cfg.get("stack_mode", "auto")).strip() or "auto",
+                "ui_cmd_single_line": bool(rviz_cfg.get("ui_cmd_single_line", True)),
+                "use_internal_rsp": rviz_cfg.get("use_internal_rsp", "auto"),
+                "use_internal_rviz": rviz_cfg.get("use_internal_rviz", True),
+                "moveit_cmd_template": str(rviz_cfg.get("moveit_cmd_template", "")).strip(),
+                "moveit_action_name": str(rviz_cfg.get("moveit_action_name", "/follow_joint_trajectory")).strip()
+                or "/follow_joint_trajectory",
+                "moveit_require_enabled": bool(rviz_cfg.get("moveit_require_enabled", True)),
+                "moveit_preempt_conflicts": bool(rviz_cfg.get("moveit_preempt_conflicts", False)),
+                "perf": {
+                    "publish_hz_when_rviz": float((rviz_cfg.get("perf", {}) or {}).get("publish_hz_when_rviz", 15)),
+                    "poll_hz_when_rviz": float((rviz_cfg.get("perf", {}) or {}).get("poll_hz_when_rviz", 20)),
+                    "ui_status_refresh_ms": int(float((rviz_cfg.get("perf", {}) or {}).get("ui_status_refresh_ms", 1000))),
+                    "log_lines_per_sec": int(float((rviz_cfg.get("perf", {}) or {}).get("log_lines_per_sec", 30))),
+                },
             },
             "model": {
                 "urdf_path": str(self.config.get("model", {}).get("urdf_path", "")),
@@ -1323,7 +1684,8 @@ class AppController:
 
         auto_profile_name = str(rviz_cfg.get("auto_profile_name", "auto_generated.rviz")).strip() or "auto_generated.rviz"
         auto_rviz_path = (profile_root / auto_profile_name).resolve()
-        fixed_frame = str(rviz_cfg.get("auto_fixed_frame", "base_link")).strip() or "base_link"
+        urdf_root_link = self.get_urdf_root_link(urdf_path)
+        fixed_frame = urdf_root_link or str(rviz_cfg.get("auto_fixed_frame", "base_link")).strip() or "base_link"
         generated_rviz_config_path = write_default_rviz(str(auto_rviz_path), fixed_frame=fixed_frame)
 
         default_ros_setup = str(rviz_cfg.get("ros_setup_cmd", "")).strip() or "source /opt/ros/humble/setup.bash"
@@ -1343,6 +1705,8 @@ class AppController:
             "joint_names": list(joint_names),
             "rsp_launch_mode": "params_file",
             "urdf_resource_mode": "auto_fallback",
+            "auto_fixed_frame": fixed_frame,
+            "frame_id": fixed_frame,
         }
 
         applied_fields: List[str] = []
@@ -1377,6 +1741,7 @@ class AppController:
 
         return {
             "urdf_path": urdf_path,
+            "urdf_root_link": urdf_root_link,
             "joint_names": list(rviz_cfg.get("joint_names", [])),
             "generated_rviz_config_path": str(rviz_cfg.get("rviz_config_path", "")),
             "backup_profile_path": backup_profile_path,
@@ -1393,9 +1758,12 @@ class AppController:
             raise FileNotFoundError(f"urdf not found: {urdf_path}")
 
         rviz_cfg = self._merged_rviz_config()
+        moveit_plan = self.build_moveit_runtime_plan()
+        stack_mode = str(moveit_plan.get("stack_mode", self._resolve_stack_mode(rviz_cfg))).strip().lower() or "rviz"
         require_cfg = bool(rviz_cfg.get("require_config_file", True))
         cfg_path = str(rviz_cfg.get("rviz_config_path", "")).strip()
-        if require_cfg and not cfg_path:
+        internal_rviz_needed = bool(moveit_plan.get("start_internal_rviz", True))
+        if require_cfg and internal_rviz_needed and not cfg_path:
             raise RuntimeError("rviz_config_path is required when rviz.require_config_file=true")
 
         preflight = self.run_rviz_preflight()
@@ -1446,6 +1814,11 @@ class AppController:
         runtime_urdf_path = str(runtime_plan.get("runtime_urdf_path", urdf_path)).strip() or urdf_path
         rsp_params_file = str(runtime_plan.get("rsp_params_file", "")).strip()
         rsp_launch_mode = str(runtime_plan.get("rsp_launch_mode", runtime_cfg.get("rsp_launch_mode", "params_file"))).strip()
+        moveit_cmd = str(moveit_plan.get("moveit_cmd", "")).strip()
+        traj_bridge_cmd = str(moveit_plan.get("traj_bridge_cmd", "")).strip()
+        start_moveit = bool(moveit_plan.get("start_moveit", False))
+        start_internal_rsp = bool(moveit_plan.get("start_internal_rsp", True))
+        start_internal_rviz = bool(moveit_plan.get("start_internal_rviz", True))
 
         self.rviz_runtime.start(
             runtime_cfg,
@@ -1454,17 +1827,27 @@ class AppController:
             bridge_python_cmd=bridge_python_cmd,
             rsp_params_file=rsp_params_file,
             resolved_urdf_for_runtime=runtime_urdf_path,
+            stack_mode=stack_mode,
+            moveit_cmd=moveit_cmd,
+            traj_bridge_cmd=traj_bridge_cmd,
+            start_moveit=start_moveit,
+            start_internal_rviz=start_internal_rviz,
+            start_internal_rsp=start_internal_rsp,
         )
+        self.set_rviz_runtime_active(True)
         try:
-            self.rviz_runtime.publish_joints(self.state.snapshot().joints_deg)
+            live_joints = self._map_joints_for_rviz(self.state.snapshot().joints_deg)
+            self.rviz_runtime.publish_joints(live_joints)
         except Exception:
             pass
         if runtime_urdf_path != urdf_path:
             self.append_log("WARN", "RVIZ", f"using runtime fallback urdf: {runtime_urdf_path}")
         if rsp_params_file:
             self.append_log("INFO", "RVIZ", f"rsp params file: {rsp_params_file}")
+        if moveit_cmd and stack_mode == "moveit":
+            self.append_log("INFO", "RVIZ", f"moveit command: {moveit_cmd}")
         self.state.add_alarm("rviz stack started")
-        self.append_log("INFO", "RVIZ", "rviz stack started")
+        self.append_log("INFO", "RVIZ", f"rviz stack started (mode={stack_mode})")
         return {
             "urdf_path": urdf_path,
             "runtime_urdf_path": runtime_urdf_path,
@@ -1474,10 +1857,18 @@ class AppController:
             "rsp_launch_mode": rsp_launch_mode,
             "detection": preflight.get("detection", {}),
             "report_path": preflight.get("report_path", ""),
+            "stack_mode": stack_mode,
+            "moveit_cmd": moveit_cmd,
+            "traj_bridge_cmd": traj_bridge_cmd,
+            "start_internal_rsp": start_internal_rsp,
+            "start_internal_rviz": start_internal_rviz,
         }
 
     def stop_rviz_stack(self) -> None:
         self.rviz_runtime.stop()
+        self.set_rviz_runtime_active(False)
+        self._traj_cancel_evt.set()
+        self.release_control("moveit_execute")
         self.state.add_alarm("rviz stack stopped")
         self.append_log("INFO", "RVIZ", "rviz stack stopped")
 
@@ -1489,6 +1880,8 @@ class AppController:
             "bridge_running": status.bridge_running,
             "rsp_running": status.rsp_running,
             "rviz_running": status.rviz_running,
+            "traj_bridge_running": status.traj_bridge_running,
+            "moveit_running": status.moveit_running,
             "last_error": status.last_error,
             "last_error_source": status.last_error_source,
             "joint_names": list(status.joint_names),
@@ -1505,6 +1898,8 @@ class AppController:
             "session_overrides": dict(self._rviz_session_overrides),
             "env_can_launch": bool(detection.get("can_launch", False)),
             "env_detection": detection,
+            "stack_mode": self._resolve_stack_mode(rviz_cfg),
+            "control_owner": self.get_control_owner(),
         }
 
     def connect_serial(self, port: Optional[str] = None) -> None:
@@ -1524,6 +1919,8 @@ class AppController:
         self.stop_program()
         self.stop_zero_gravity()
         self.stop_impedance()
+        self._traj_cancel_evt.set()
+        self.release_control("moveit_execute")
         self.poller.stop()
         self.serial_client.disconnect()
 
@@ -1676,6 +2073,13 @@ class AppController:
                 current_limit_a=self.control.current_limit_a,
                 hz=hz,
             )
+
+    def _ensure_no_moveit_control_conflict(self, action: str) -> None:
+        owner = self.get_control_owner()
+        if owner and owner != "moveit_execute":
+            return
+        if owner == "moveit_execute":
+            raise RuntimeError(f"{action} is blocked: control is owned by moveit_execute")
         if self.imp_loop is None:
             self.imp_loop = ImpedanceLoop(
                 protocol=self.protocol,
@@ -1690,6 +2094,7 @@ class AppController:
             )
 
     def start_zero_gravity(self) -> None:
+        self._ensure_no_moveit_control_conflict("zero gravity")
         if not self.state.snapshot().enabled:
             raise RuntimeError("robot is not enabled, send !START first")
         self._ensure_loops_ready()
@@ -1703,6 +2108,7 @@ class AppController:
             self.zero_loop.stop()
 
     def start_impedance(self) -> None:
+        self._ensure_no_moveit_control_conflict("impedance")
         if not self.state.snapshot().enabled:
             raise RuntimeError("robot is not enabled, send !START first")
         self._ensure_loops_ready()
@@ -1755,6 +2161,7 @@ class AppController:
         self.recorder.export_yaml_program(path, defaults=defaults)
 
     def play_recorded_points(self, auto_start_if_disabled: bool = True) -> None:
+        self._ensure_no_moveit_control_conflict("play recorded points")
         self.stop_program()
         self.stop_zero_gravity()
         self.stop_impedance()
@@ -1795,6 +2202,113 @@ class AppController:
             except Exception as exc:
                 self.state.add_alarm(f"get current joints failed: {exc}")
         return list(self.state.snapshot().joints_deg)
+
+    def _model_mapping_vectors(self) -> tuple[List[int], List[float], List[float], bool]:
+        model_cfg = self.config.setdefault("model", {})
+        raw_mapping = list(model_cfg.get("joint_map", [0, 1, 2, 3, 4, 5]))
+        raw_signs = list(model_cfg.get("joint_sign", [1, 1, 1, 1, 1, 1]))
+        raw_offsets = list(model_cfg.get("joint_offset_deg", [0, 0, 0, 0, 0, 0]))
+
+        mapping: List[int] = []
+        signs: List[float] = []
+        offsets: List[float] = []
+        for i in range(6):
+            try:
+                mapping.append(int(raw_mapping[i]))
+            except Exception:
+                mapping.append(i)
+            try:
+                signs.append(float(raw_signs[i]))
+            except Exception:
+                signs.append(1.0)
+            try:
+                offsets.append(float(raw_offsets[i]))
+            except Exception:
+                offsets.append(0.0)
+
+        mapping_valid = sorted(mapping) == [0, 1, 2, 3, 4, 5]
+        return mapping, signs, offsets, mapping_valid
+
+    def compute_model_offsets_from_reference(
+        self,
+        target_deg: List[float],
+        measured_deg: Optional[List[float]] = None,
+    ) -> Dict[str, object]:
+        target = _vec6_strict(target_deg, "target_deg")
+        if measured_deg is None:
+            snap = self.state.snapshot()
+            if snap.connected:
+                measured = self.get_current_joints(force_query=True)
+            elif snap.last_joint_update_s > 0:
+                measured = list(snap.joints_deg)
+            else:
+                raise RuntimeError("no joint data available; connect robot and enable sync first")
+        else:
+            measured = _vec6_strict(measured_deg, "measured_deg")
+        measured = _vec6_strict(measured, "measured_deg")
+
+        mapping, signs, _, mapping_valid = self._model_mapping_vectors()
+        map_for_calc = list(mapping) if mapping_valid else [0, 1, 2, 3, 4, 5]
+        computed_offsets: List[float] = []
+        for i in range(6):
+            tgt_idx = map_for_calc[i]
+            computed_offsets.append(signs[i] * target[tgt_idx] - measured[i])
+
+        transformed = [signs[i] * (measured[i] + computed_offsets[i]) for i in range(6)]
+        predicted_rviz = [0.0] * 6
+        if mapping_valid:
+            for src_idx in range(6):
+                predicted_rviz[mapping[src_idx]] = transformed[src_idx]
+        else:
+            predicted_rviz = list(transformed)
+            self.append_log(
+                "WARN",
+                "CALIB",
+                f"joint_map is not a permutation: {mapping}. Fallback to identity mapping for calibration.",
+            )
+
+        residual = [predicted_rviz[i] - target[i] for i in range(6)]
+        return {
+            "measured_deg": [round(v, 6) for v in measured],
+            "target_deg": [round(v, 6) for v in target],
+            "computed_offset_deg": [round(v, 6) for v in computed_offsets],
+            "predicted_rviz_deg": [round(v, 6) for v in predicted_rviz],
+            "residual_deg": [round(v, 6) for v in residual],
+            "mapping_valid": mapping_valid,
+            "joint_map": list(mapping),
+            "joint_sign": [round(v, 6) for v in signs],
+        }
+
+    def apply_model_calibration(self, offset_deg: List[float], persist: bool = True) -> Dict[str, object]:
+        offsets = _vec6_strict(offset_deg, "offset_deg")
+        model_cfg = self.config.setdefault("model", {})
+        model_cfg["joint_offset_deg"] = [float(v) for v in offsets]
+        self._load_model_from_config()
+        if persist:
+            self.save_config()
+        self.append_log(
+            "INFO",
+            "CALIB",
+            "applied model joint_offset_deg: " + ",".join([f"{v:.6f}" for v in offsets]),
+        )
+        return {
+            "ok": True,
+            "offset_deg": [round(v, 6) for v in offsets],
+            "persisted": bool(persist),
+            "model_loaded": bool(self.model is not None),
+            "model_error": str(self.model_error),
+        }
+
+    def publish_current_joints_to_rviz(self, force_query: bool = False) -> Dict[str, object]:
+        joints = self.get_current_joints(force_query=force_query)
+        serial_joints = _vec6_strict(joints, "joints_deg")
+        mapped = self._map_joints_for_rviz(serial_joints)
+        self.rviz_runtime.publish_joints(mapped)
+        return {
+            "serial_joints_deg": [round(float(v), 6) for v in serial_joints],
+            "rviz_joints_deg": [round(float(v), 6) for v in mapped],
+            "published": True,
+        }
 
     def build_program_from_current_joints(self, force_query: bool = False) -> Dict:
         joints = self.get_current_joints(force_query=force_query)
@@ -1878,6 +2392,7 @@ class AppController:
         self.program_runner.save_yaml(path)
 
     def start_program(self, start_step_index: int = 0) -> None:
+        self._ensure_no_moveit_control_conflict("program")
         self.program_runner.start(start_step_index=start_step_index)
 
     def stop_program(self) -> None:
@@ -1931,6 +2446,131 @@ class AppController:
             pass
         self.save_config()
 
+    def _map_joints_for_rviz(self, joints_deg: List[float]) -> List[float]:
+        if len(joints_deg) != 6:
+            return list(joints_deg)
+        mapping, signs, offsets, mapping_valid = self._model_mapping_vectors()
+
+        transformed = [signs[i] * (float(joints_deg[i]) + offsets[i]) for i in range(6)]
+        mapped = [0.0] * 6
+        if mapping_valid:
+            for src_idx in range(6):
+                mapped[mapping[src_idx]] = transformed[src_idx]
+            return mapped
+        return transformed
+
+    def _map_joints_from_rviz(self, joints_rviz_deg: List[float]) -> List[float]:
+        if len(joints_rviz_deg) != 6:
+            return list(joints_rviz_deg)
+        mapping, signs, offsets, mapping_valid = self._model_mapping_vectors()
+        serial = [0.0] * 6
+        if mapping_valid:
+            for serial_idx in range(6):
+                rviz_idx = mapping[serial_idx]
+                sign = signs[serial_idx] if abs(signs[serial_idx]) > 1e-6 else 1.0
+                serial[serial_idx] = float(joints_rviz_deg[rviz_idx]) / sign - offsets[serial_idx]
+            return serial
+        for i in range(6):
+            sign = signs[i] if abs(signs[i]) > 1e-6 else 1.0
+            serial[i] = float(joints_rviz_deg[i]) / sign - offsets[i]
+        return serial
+
+    def _ack_moveit_goal(self, goal_id: str, status: str, message: str) -> None:
+        if not goal_id:
+            return
+        payload = {"ack_id": str(goal_id), "status": str(status), "message": str(message)}
+        sent = self.rviz_runtime.send_traj_ack(payload)
+        if not sent:
+            self.append_log("WARN", "MOVEIT", f"failed to ack goal {goal_id}: {status} {message}")
+
+    def _execute_moveit_goal(self, payload: Dict[str, object]) -> None:
+        goal_id = str(payload.get("goal_id", "")).strip()
+        points = payload.get("points", [])
+        if not isinstance(points, list) or not points:
+            self._ack_moveit_goal(goal_id, "aborted", "empty trajectory")
+            return
+        if not self.acquire_control("moveit_execute"):
+            owner = self.get_control_owner()
+            self._ack_moveit_goal(goal_id, "aborted", f"control busy by {owner or 'unknown'}")
+            return
+
+        self._traj_cancel_evt.clear()
+        self._traj_current_goal_id = goal_id
+        old_mode = int(self.state.snapshot().mode)
+        try:
+            require_enabled = bool(self.config.get("rviz", {}).get("moveit_require_enabled", True))
+            snap = self.state.snapshot()
+            if require_enabled and not bool(snap.enabled):
+                self._ack_moveit_goal(goal_id, "aborted", "robot is not enabled, send !START first")
+                return
+            if self.program_runner.is_running() or self.recorder.is_recording() or (self.zero_loop and self.zero_loop.is_running()) or (self.imp_loop and self.imp_loop.is_running()):
+                self._ack_moveit_goal(goal_id, "aborted", "conflict with active teach/program/control loop")
+                return
+
+            try:
+                self.protocol.set_mode(2)
+                self.state.set_mode(2)
+            except Exception:
+                pass
+
+            start_ts = time.monotonic()
+            last_serial = self.get_current_joints(force_query=False)
+            prev_t = 0.0
+            for item in points:
+                if self._traj_cancel_evt.is_set():
+                    self.protocol.stop()
+                    self._ack_moveit_goal(goal_id, "canceled", "trajectory canceled")
+                    return
+                if not isinstance(item, dict):
+                    continue
+                positions = item.get("positions", [])
+                if not isinstance(positions, list) or len(positions) != 6:
+                    continue
+                target_s = float(item.get("time_from_start", 0.0))
+                while True:
+                    now = time.monotonic() - start_ts
+                    if now >= target_s or self._traj_cancel_evt.is_set():
+                        break
+                    time.sleep(min(0.01, target_s - now))
+                rviz_deg = [float(v) * 57.29577951308232 for v in positions]
+                serial_deg = self._map_joints_from_rviz(rviz_deg)
+                dt = max(0.04, float(target_s) - prev_t)
+                vmax = max(abs(serial_deg[i] - last_serial[i]) / dt for i in range(6))
+                speed = max(5.0, min(100.0, vmax))
+                self.protocol.move_joints(serial_deg, speed_deg_s=speed, prefix=">")
+                last_serial = list(serial_deg)
+                prev_t = float(target_s)
+
+            self._ack_moveit_goal(goal_id, "succeeded", "trajectory executed")
+        except Exception as exc:
+            self.append_log("ERROR", "MOVEIT", f"trajectory execute failed: {exc}")
+            self._ack_moveit_goal(goal_id, "aborted", str(exc))
+        finally:
+            try:
+                if old_mode in (1, 2, 3, 5):
+                    self.protocol.set_mode(old_mode)
+                    self.state.set_mode(old_mode)
+            except Exception:
+                pass
+            self._traj_current_goal_id = ""
+            self.release_control("moveit_execute")
+
+    def _on_rviz_traj_event(self, payload: Dict[str, object]) -> None:
+        event = str(payload.get("sfs_event", "")).strip()
+        goal_id = str(payload.get("goal_id", "")).strip()
+        if event == "trajectory_cancel":
+            if goal_id and goal_id == self._traj_current_goal_id:
+                self._traj_cancel_evt.set()
+                self.append_log("WARN", "MOVEIT", f"cancel requested for goal {goal_id}")
+            return
+        if event != "trajectory_goal":
+            return
+        if self._traj_exec_thread and self._traj_exec_thread.is_alive():
+            self._ack_moveit_goal(goal_id, "aborted", "previous goal still running")
+            return
+        self._traj_exec_thread = threading.Thread(target=self._execute_moveit_goal, args=(dict(payload),), daemon=True)
+        self._traj_exec_thread.start()
+
     def _on_serial_connect(self) -> None:
         port = self.config["serial"].get("port", "")
         self.state.set_connection(True, serial_port=port)
@@ -1946,7 +2586,8 @@ class AppController:
         if joints is not None:
             self.state.set_joints(joints)
             try:
-                self.rviz_runtime.publish_joints(joints)
+                rviz_joints = self._map_joints_for_rviz(joints)
+                self.rviz_runtime.publish_joints(rviz_joints)
             except Exception:
                 pass
             return
@@ -1967,5 +2608,3 @@ class AppController:
             self.state.set_enabled(True)
         elif "disabled ok" in low:
             self.state.set_enabled(False)
-
-
