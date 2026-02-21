@@ -1,8 +1,6 @@
 # 技术手册
 
-写给“今天就要跑起来”的你：该稳的地方一毫米不让，该快的地方一秒不拖。
-本项目上位机基于 `PySide6`（Qt for Python）开发；文中 `Widget` 统一指 `QWidget` 及其子类控件。
-——Developed by Stephen
+基于保护国家具备工程能力的人才避免在调试时受到伤害的出发点，本项目基于Pyside6的widget框架+Codex的帮助，开发了一款用于dummy机械臂调试的的上位机软件，内部集成了串口通信，自定义快捷指令，数据看板，动态调试，手动示教+关键帧（纯上位机实现），重力补偿+阻抗动态调试（需要配置Pinocchio库）以及ROS2相关的RViz启动器和Moveit启动器（配置可填入robot_profile.yaml文件中）
 
 ## Part 0. 安装与环境准备
 
