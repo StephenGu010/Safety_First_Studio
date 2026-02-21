@@ -1,0 +1,432 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>rvizWidget</class>
+ <widget class="QWidget" name="rvizWidget">
+  <property name="geometry">
+   <rect>
+    <x>0</x>
+    <y>0</y>
+    <width>1213</width>
+    <height>971</height>
+   </rect>
+  </property>
+  <layout class="QVBoxLayout" name="rootLayout">
+   <property name="spacing">
+    <number>10</number>
+   </property>
+   <item>
+    <widget class="QGroupBox" name="cfg_box">
+     <property name="sizePolicy">
+      <sizepolicy hsizetype="Expanding" vsizetype="Expanding">
+       <horstretch>0</horstretch>
+       <verstretch>0</verstretch>
+      </sizepolicy>
+     </property>
+     <property name="title">
+      <string>RViz Runtime Config</string>
+     </property>
+     <layout class="QGridLayout" name="cfg_grid">
+      <property name="spacing">
+       <number>8</number>
+      </property>
+      <item row="3" column="0">
+       <widget class="QLabel" name="lbl_urdf_title">
+        <property name="sizePolicy">
+         <sizepolicy hsizetype="Fixed" vsizetype="Fixed">
+          <horstretch>0</horstretch>
+          <verstretch>0</verstretch>
+         </sizepolicy>
+        </property>
+        <property name="text">
+         <string>URDF</string>
+        </property>
+       </widget>
+      </item>
+      <item row="5" column="0">
+       <widget class="QLabel" name="lbl_rsp_cmd">
+        <property name="sizePolicy">
+         <sizepolicy hsizetype="Fixed" vsizetype="Fixed">
+          <horstretch>0</horstretch>
+          <verstretch>0</verstretch>
+         </sizepolicy>
+        </property>
+        <property name="text">
+         <string>RSP command</string>
+        </property>
+       </widget>
+      </item>
+      <item row="6" column="0">
+       <widget class="QLabel" name="lbl_rviz_cmd">
+        <property name="sizePolicy">
+         <sizepolicy hsizetype="Fixed" vsizetype="Fixed">
+          <horstretch>0</horstretch>
+          <verstretch>0</verstretch>
+         </sizepolicy>
+        </property>
+        <property name="text">
+         <string>RViz/MoveIt command</string>
+        </property>
+       </widget>
+      </item>
+      <item row="4" column="0">
+       <widget class="QLabel" name="lbl_joint_names">
+        <property name="sizePolicy">
+         <sizepolicy hsizetype="Fixed" vsizetype="Fixed">
+          <horstretch>0</horstretch>
+          <verstretch>0</verstretch>
+         </sizepolicy>
+        </property>
+        <property name="text">
+         <string>Joint names</string>
+        </property>
+       </widget>
+      </item>
+      <item row="0" column="0">
+       <widget class="QLabel" name="lbl_ros_setup">
+        <property name="sizePolicy">
+         <sizepolicy hsizetype="Fixed" vsizetype="Fixed">
+          <horstretch>0</horstretch>
+          <verstretch>0</verstretch>
+         </sizepolicy>
+        </property>
+        <property name="text">
+         <string>ROS setup</string>
+        </property>
+       </widget>
+      </item>
+      <item row="0" column="1" colspan="4">
+       <widget class="QLineEdit" name="edt_ros_setup"/>
+      </item>
+      <item row="6" column="1" colspan="4">
+       <widget class="QLineEdit" name="edt_rviz_cmd">
+        <property name="placeholderText">
+         <string>rviz2 -d '{rviz_config_path}'  或  ros2 launch &lt;pkg&gt; demo.launch.py</string>
+        </property>
+       </widget>
+      </item>
+      <item row="1" column="1" colspan="4">
+       <widget class="QLineEdit" name="edt_ws_setup"/>
+      </item>
+      <item row="1" column="0">
+       <widget class="QLabel" name="lbl_ws_setup">
+        <property name="sizePolicy">
+         <sizepolicy hsizetype="Fixed" vsizetype="Fixed">
+          <horstretch>0</horstretch>
+          <verstretch>0</verstretch>
+         </sizepolicy>
+        </property>
+        <property name="text">
+         <string>Workspace setup</string>
+        </property>
+       </widget>
+      </item>
+      <item row="2" column="0">
+       <widget class="QLabel" name="lbl_rviz_cfg">
+        <property name="sizePolicy">
+         <sizepolicy hsizetype="Fixed" vsizetype="Fixed">
+          <horstretch>0</horstretch>
+          <verstretch>0</verstretch>
+         </sizepolicy>
+        </property>
+        <property name="text">
+         <string>RViz config path</string>
+        </property>
+       </widget>
+      </item>
+      <item row="4" column="1" colspan="4">
+       <widget class="QLineEdit" name="edt_joint_names">
+        <property name="placeholderText">
+         <string>joint1,joint2,joint3,joint4,joint5,joint6</string>
+        </property>
+       </widget>
+      </item>
+      <item row="3" column="1" colspan="4">
+       <widget class="QLabel" name="lbl_urdf">
+        <property name="text">
+         <string>-</string>
+        </property>
+        <property name="wordWrap">
+         <bool>true</bool>
+        </property>
+       </widget>
+      </item>
+      <item row="2" column="1" colspan="3">
+       <widget class="QLineEdit" name="edt_rviz_cfg"/>
+      </item>
+      <item row="2" column="4">
+       <widget class="QPushButton" name="btn_pick_rviz_cfg">
+        <property name="text">
+         <string>Browse RViz Config</string>
+        </property>
+       </widget>
+      </item>
+      <item row="5" column="1" colspan="4">
+       <widget class="QLineEdit" name="edt_rsp_cmd">
+        <property name="placeholderText">
+         <string>ros2 run robot_state_publisher robot_state_publisher --ros-args --params-file ...</string>
+        </property>
+       </widget>
+      </item>
+     </layout>
+    </widget>
+   </item>
+   <item>
+    <widget class="QGroupBox" name="ctl_box">
+     <property name="title">
+      <string>RViz Controls</string>
+     </property>
+     <layout class="QVBoxLayout" name="ctl_root">
+      <property name="spacing">
+       <number>8</number>
+      </property>
+      <item>
+       <layout class="QHBoxLayout" name="row_top">
+        <item>
+         <widget class="QLabel" name="lbl_stack_mode">
+          <property name="text">
+           <string>Stack Mode</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QComboBox" name="cmb_stack_mode">
+          <item>
+           <property name="text">
+            <string>Auto</string>
+           </property>
+          </item>
+          <item>
+           <property name="text">
+            <string>RViz</string>
+           </property>
+          </item>
+          <item>
+           <property name="text">
+            <string>MoveIt</string>
+           </property>
+          </item>
+         </widget>
+        </item>
+        <item>
+         <widget class="QPushButton" name="btn_diag_env">
+          <property name="text">
+           <string>Diagnose ROS Env</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QPushButton" name="btn_auto_cfg">
+          <property name="text">
+           <string>Auto Configure from URDF</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QPushButton" name="btn_calibrate_offsets">
+          <property name="text">
+           <string>Calibrate 6-DOF Offsets</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QPushButton" name="btn_apply_suggestions">
+          <property name="text">
+           <string>Apply Suggestions (Session)</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QPushButton" name="btn_preflight">
+          <property name="text">
+           <string>Preflight Check</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <spacer name="spacer_row_top">
+          <property name="sizeHint" stdset="0">
+           <size>
+            <width>20</width>
+            <height>20</height>
+           </size>
+          </property>
+         </spacer>
+        </item>
+       </layout>
+      </item>
+      <item>
+       <layout class="QHBoxLayout" name="row_bottom">
+        <item>
+         <widget class="QPushButton" name="btn_start">
+          <property name="text">
+           <string>Start RViz Stack</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QPushButton" name="btn_stop">
+          <property name="text">
+           <string>Stop RViz Stack</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QPushButton" name="btn_save_cfg">
+          <property name="text">
+           <string>Save Config</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QPushButton" name="btn_save_profile">
+          <property name="text">
+           <string>Save Profile As...</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QPushButton" name="btn_load_profile">
+          <property name="text">
+           <string>Load Profile...</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <spacer name="spacer_row_bottom">
+          <property name="sizeHint" stdset="0">
+           <size>
+            <width>20</width>
+            <height>20</height>
+           </size>
+          </property>
+         </spacer>
+        </item>
+       </layout>
+      </item>
+      <item>
+       <layout class="QHBoxLayout" name="row_status">
+        <item>
+         <widget class="QLabel" name="lbl_mode">
+          <property name="text">
+           <string>Config Mode: CUSTOM</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QLabel" name="lbl_env_mode">
+          <property name="text">
+           <string>Env Mode: -</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QLabel" name="lbl_distro">
+          <property name="text">
+           <string>Detected Distro: -</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QLabel" name="lbl_bridge_py">
+          <property name="text">
+           <string>Bridge Python: -</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QLabel" name="lbl_bridge">
+          <property name="text">
+           <string>Bridge: OFF</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QLabel" name="lbl_rsp">
+          <property name="text">
+           <string>RSP: OFF</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QLabel" name="lbl_rviz">
+          <property name="text">
+           <string>RViz: OFF</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <spacer name="spacer_row_status">
+          <property name="sizeHint" stdset="0">
+           <size>
+            <width>20</width>
+            <height>20</height>
+           </size>
+          </property>
+         </spacer>
+        </item>
+       </layout>
+      </item>
+     </layout>
+    </widget>
+   </item>
+   <item>
+    <widget class="QGroupBox" name="summary_box">
+     <property name="title">
+      <string>Blocking / Warning Summary</string>
+     </property>
+     <layout class="QVBoxLayout" name="summary_layout">
+      <item>
+       <widget class="QPlainTextEdit" name="err_view">
+        <property name="minimumSize">
+         <size>
+          <width>0</width>
+          <height>110</height>
+         </size>
+        </property>
+        <property name="readOnly">
+         <bool>true</bool>
+        </property>
+        <property name="maximumBlockCount">
+         <number>300</number>
+        </property>
+        <property name="placeholderText">
+         <string>Latest preflight/runtime errors and suggested actions...</string>
+        </property>
+       </widget>
+      </item>
+     </layout>
+    </widget>
+   </item>
+   <item>
+    <widget class="QGroupBox" name="log_box">
+     <property name="title">
+      <string>RViz Log</string>
+     </property>
+     <layout class="QVBoxLayout" name="log_layout">
+      <item>
+       <widget class="QPlainTextEdit" name="log_view">
+        <property name="minimumSize">
+         <size>
+          <width>0</width>
+          <height>280</height>
+         </size>
+        </property>
+        <property name="readOnly">
+         <bool>true</bool>
+        </property>
+        <property name="maximumBlockCount">
+         <number>25000</number>
+        </property>
+        <property name="placeholderText">
+         <string>Runtime logs from bridge / robot_state_publisher / rviz...</string>
+        </property>
+       </widget>
+      </item>
+     </layout>
+    </widget>
+   </item>
+  </layout>
+ </widget>
+ <resources/>
+ <connections/>
+</ui>
