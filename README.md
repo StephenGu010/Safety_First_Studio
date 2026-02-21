@@ -1,6 +1,8 @@
 # 技术手册
 
-​																												——Developed by Stephen
+写给“今天就要跑起来”的你：该稳的地方一毫米不让，该快的地方一秒不拖。
+本项目上位机基于 `PySide6`（Qt for Python）开发；文中 `Widget` 统一指 `QWidget` 及其子类控件。
+——Developed by Stephen
 
 ## Part 0. 安装与环境准备
 

@@ -36,7 +36,7 @@ Quick Control 是全局控制中枢，负责连接、使能、急停、同步，
 
 
 
-![Quick Control 串口配置与全局控制](https://gitee.com/gustephen/safety_-first_-studio/raw/master/readme%E5%9B%BE%E7%89%87/%E4%B8%B2%E5%8F%A3%E9%85%8D%E7%BD%AE.png)  
+![Quick Control 串口配置与全局控制](https://gitee.com/gustephen/safety_-first_-studio/raw/master/doc/%E4%B8%B2%E5%8F%A3%E9%85%8D%E7%BD%AE.png)  
 
 
 ### 操作步骤
@@ -74,7 +74,7 @@ Dashboard 是运行态体检页，用于快速判断系统是否处于可控状�
 1. 数据来自 `StateStore` 快照。
 2. 快照由轮询线程与串口接收事件持续更新。
 3. Dashboard 不发控制命令，定位是可观测性面板。
-   ![Dashboard 运行状态总览](https://gitee.com/gustephen/safety_-first_-studio/raw/master/readme%E5%9B%BE%E7%89%87/dashboard%E9%9D%A2%E6%9D%BF.png)  
+   ![Dashboard 运行状态总览](https://gitee.com/gustephen/safety_-first_-studio/raw/master/doc/dashboard%E9%9D%A2%E6%9D%BF.png)  
 
 ### 操作步骤
 
@@ -110,14 +110,14 @@ Teach 用于快速示教采样、回放验证和轨迹导入导出。
 1. 开始录制时会确保 sync 有效。
 2. 采样由时间阈值和关节变化阈值共同触发。
 3. 回放链路复用 Program 执行器，不是直接重发采样点。
-   ![Teach 主面板](https://gitee.com/gustephen/safety_-first_-studio/raw/master/readme%E5%9B%BE%E7%89%87/teach%E9%9D%A2%E6%9D%BF.png)  
+   ![Teach 主面板](https://gitee.com/gustephen/safety_-first_-studio/raw/master/doc/teach%E9%9D%A2%E6%9D%BF.png)  
 
 看图目标：确认录制过程中数据增长是否正常。  
-![Teach 记录示教](https://gitee.com/gustephen/safety_-first_-studio/raw/master/readme%E5%9B%BE%E7%89%87/teach%E8%AE%B0%E5%BD%95%E7%A4%BA%E6%95%99.png)  
+![Teach 记录示教](https://gitee.com/gustephen/safety_-first_-studio/raw/master/doc/teach%E8%AE%B0%E5%BD%95%E7%A4%BA%E6%95%99.png)  
 图结论：录制为空时先检查实时关节帧。
 
 看图目标：确认回放入口与记录内容一致。  
-![Teach 播放示教](https://gitee.com/gustephen/safety_-first_-studio/raw/master/readme%E5%9B%BE%E7%89%87/teach%E6%92%AD%E6%94%BE%E7%A4%BA%E6%95%99.png)  
+![Teach 播放示教](https://gitee.com/gustephen/safety_-first_-studio/raw/master/doc/teach%E6%92%AD%E6%94%BE%E7%A4%BA%E6%95%99.png)  
 图结论：回放异常通常是数据质量或执行前置条件问题。
 
 ### 操作步骤
@@ -185,7 +185,7 @@ Program 是结构化动作执行页，用于可重复、可暂停、可恢复的
 3. 排障时先分离“数据问题”与“执行问题”。
 
 看图目标：理解 Program 执行结果的界面呈现（示意图复用）。  
-![Program 执行示意（复用 Teach 播放示教图）](https://gitee.com/gustephen/safety_-first_-studio/raw/master/readme%E5%9B%BE%E7%89%87/teach%E6%92%AD%E6%94%BE%E7%A4%BA%E6%95%99.png)  
+![Program 执行示意（复用 Teach 播放示教图）](https://gitee.com/gustephen/safety_-first_-studio/raw/master/doc/teach%E6%92%AD%E6%94%BE%E7%A4%BA%E6%95%99.png)  
 图结论：Program 重点是状态机执行一致性。
 
 <a id="tab-modes"></a>
@@ -232,11 +232,11 @@ Modes 是 Zero-G 与 Impedance 的参数整定和运行入口。
 3. 数学细节见 `README_Serial_Control_Playbook.md` 的 `Part III`。
 
 看图目标：先掌握参数区与模式按钮对应关系。  
-![Modes 参数配置步骤](https://gitee.com/gustephen/safety_-first_-studio/raw/master/readme%E5%9B%BE%E7%89%87/%E9%87%8D%E5%8A%9B%E8%A1%A5%E5%81%BF%2B%E9%98%BB%E6%8A%97%E6%A8%A1%E5%BC%8F%E9%85%8D%E7%BD%AE%E6%AD%A5%E9%AA%A4.png)  
+![Modes 参数配置步骤](https://gitee.com/gustephen/safety_-first_-studio/raw/master/doc/%E9%87%8D%E5%8A%9B%E8%A1%A5%E5%81%BF%2B%E9%98%BB%E6%8A%97%E6%A8%A1%E5%BC%8F%E9%85%8D%E7%BD%AE%E6%AD%A5%E9%AA%A4.png)  
 图结论：先配参数再开模式，稳定性更高。
 
 看图目标：明确 Zero-G/Impedance 的推荐操作顺序。  
-![Modes 操作顺序](https://gitee.com/gustephen/safety_-first_-studio/raw/master/readme%E5%9B%BE%E7%89%87/%E9%87%8D%E5%8A%9B%E8%A1%A5%E5%81%BF%2B%E9%98%BB%E6%8A%97%E6%A8%A1%E5%BC%8F%E6%93%8D%E4%BD%9C%E9%A1%BA%E5%BA%8F.png)  
+![Modes 操作顺序](https://gitee.com/gustephen/safety_-first_-studio/raw/master/doc/%E9%87%8D%E5%8A%9B%E8%A1%A5%E5%81%BF%2B%E9%98%BB%E6%8A%97%E6%A8%A1%E5%BC%8F%E6%93%8D%E4%BD%9C%E9%A1%BA%E5%BA%8F.png)  
 图结论：`Capture q_ref` 是阻抗效果可重复的关键步骤。
 
 <a id="tab-lighting"></a>
@@ -275,7 +275,7 @@ Lighting 是 RGB 灯光控制页，用于设备状态表达与现场提示。
 3. 最后回到 Quick Control 检查连接状态。
 
  支持自定义颜色
-![Lighting 颜色选择](https://gitee.com/gustephen/safety_-first_-studio/raw/master/readme%E5%9B%BE%E7%89%87/RGB%E6%A8%A1%E5%BC%8F%E9%A2%9C%E8%89%B2%E9%80%89%E6%8B%A9.png)  
+![Lighting 颜色选择](https://gitee.com/gustephen/safety_-first_-studio/raw/master/doc/RGB%E6%A8%A1%E5%BC%8F%E9%A2%9C%E8%89%B2%E9%80%89%E6%8B%A9.png)  
 
 <a id="tab-console"></a>
 ## 8. Console
@@ -310,7 +310,7 @@ Console 串口监视器，方便查看串口状态，并可以添加快捷指令
 1. 先看是否存在 `error ...`。
 2. 再看 mode/enable 是否匹配预期。
 3. 最后结合 Dashboard Runtime 交叉验证。  
-   ![Console 面板](https://gitee.com/gustephen/safety_-first_-studio/raw/master/readme%E5%9B%BE%E7%89%87/console%E9%9D%A2%E6%9D%BF.png)  
+   ![Console 面板](https://gitee.com/gustephen/safety_-first_-studio/raw/master/doc/console%E9%9D%A2%E6%9D%BF.png)  
 
 <a id="tab-terminal"></a>
 ## 9. Terminal
@@ -347,7 +347,7 @@ Terminal 脚本执行器，可将控制脚本直接导入（只支持python语�
 3. 最后检查急停链是否执行完成。
 
 看图目标：区分脚本区与 shell 区。  
-![Terminal 面板](https://gitee.com/gustephen/safety_-first_-studio/raw/master/readme%E5%9B%BE%E7%89%87/terminal%E9%9D%A2%E6%9D%BF.png)  
+![Terminal 面板](https://gitee.com/gustephen/safety_-first_-studio/raw/master/doc/terminal%E9%9D%A2%E6%9D%BF.png)  
 图结论：脚本调度与手工命令是两条并行调试路径。
 
 <a id="tab-rviz"></a>
@@ -395,19 +395,19 @@ RViz 页不仅是可视化启动器，还是 ROS 环境检测与运行编排中�
 3. 语义模型、包可见性、实时关节新鲜度是三大硬前提。
 
 看图目标：识别 RViz 启动与诊断入口。  
-![RViz 启动面板](https://gitee.com/gustephen/safety_-first_-studio/raw/master/readme%E5%9B%BE%E7%89%87/rviz%E5%90%AF%E5%8A%A8%E9%9D%A2%E6%9D%BF.png)  
+![RViz 启动面板](https://gitee.com/gustephen/safety_-first_-studio/raw/master/doc/rviz%E5%90%AF%E5%8A%A8%E9%9D%A2%E6%9D%BF.png)  
 图结论：先诊断、再预检、再启动，成功率最高。
 
 看图目标：确认 RViz 启动后的预期效果。  
-![RViz 启动效果](https://gitee.com/gustephen/safety_-first_-studio/raw/master/readme%E5%9B%BE%E7%89%87/RViz%E5%90%AF%E5%8A%A8%E6%95%88%E6%9E%9C.png)  
+![RViz 启动效果](https://gitee.com/gustephen/safety_-first_-studio/raw/master/doc/RViz%E5%90%AF%E5%8A%A8%E6%95%88%E6%9E%9C.png)  
 图结论：可视化正常不代表控制链一定正常，还要看实时关节更新。
 
 看图目标：确认 MoveIt 启动效果与窗口行为。  
-![MoveIt 启动效果](https://gitee.com/gustephen/safety_-first_-studio/raw/master/readme%E5%9B%BE%E7%89%87/moveit%E5%90%AF%E5%8A%A8%E6%95%88%E6%9E%9C.png)  
+![MoveIt 启动效果](https://gitee.com/gustephen/safety_-first_-studio/raw/master/doc/moveit%E5%90%AF%E5%8A%A8%E6%95%88%E6%9E%9C.png)  
 图结论：MoveIt 联调重点是控制权与节点冲突，而不是只看进程启动。
 
 看图目标：定位 RViz 报错日志入口。  
-![RViz 报错日志示例](https://gitee.com/gustephen/safety_-first_-studio/raw/master/readme%E5%9B%BE%E7%89%87/rviz%E6%8A%A5%E9%94%99log.png)  
+![RViz 报错日志示例](https://gitee.com/gustephen/safety_-first_-studio/raw/master/doc/rviz%E6%8A%A5%E9%94%99log.png)  
 图结论：多数 RViz 问题可通过 preflight + tail log 快速收敛。
 
 ## 11. 常见故障总索引（跨 Tab）
